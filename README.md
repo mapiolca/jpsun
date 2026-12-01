@@ -43,7 +43,7 @@ Après déploiement, actualiser les hooks persistés par le parcours natif de mi
 
 ### Rapport des projets non soldés
 
-Le menu **Comptabilité > Projets non soldés** présente les projets ouverts dont le total HT des commandes valides diffère du total HT des factures clients émises. L'accès nécessite l'un des droits natifs de consultation des rapports comptables, en comptabilité simplifiée ou en partie double. Les restrictions natives de visibilité des projets et des entités restent appliquées aux données affichées.
+Le menu **Comptabilité > Projets non soldés** présente les projets dont le total HT des commandes valides diffère du total HT des factures clients émises. La colonne **État** affiche le statut natif Dolibarr. Le filtre présélectionne les projets ouverts et permet de choisir plusieurs états parmi Brouillon, Ouvert et Clôturé. L’accès nécessite un droit natif de consultation des rapports comptables en comptabilité simple ou en partie double. Les restrictions de visibilité des projets et des entités restent appliquées.
 
 Les expéditions sont recalculées à partir des mouvements réels de stock et du coût courant fourni par le module Marges (meilleur prix fournisseur, PMP ou prix de revient). Les sources optionnelles désactivées sont signalées comme non disponibles et les coûts ou taux horaires manquants sont valorisés à zéro avec une alerte. La liste filtrée complète peut être exportée en CSV.
 

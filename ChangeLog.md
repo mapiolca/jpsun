@@ -7,6 +7,7 @@
 - Actions de masse et modale natives pour associer un ou plusieurs acomptes à une commande ou imputer leurs crédits Dolibarr sur une facture brouillon du même client et de la même entité. Un lien avec une commande permet encore l’imputation sur facture. Un acompte déjà imputé ou une seconde liaison à une commande bloque le lot.
 - Rapprochement historique avec les factures commerciales du tiers, y compris validées ou soldées. Le rapport affiche le lien et distingue ce cas d’une imputation financière dans l’infobulle.
 - Projets non soldés : colonne Environnement après les colonnes métier, commandes de liste placées selon la préférence Dolibarr et un seul bouton CSV visible.
+- Projets non soldés : état du projet en badge et filtre multisélection Brouillon, Ouvert et Clôturé. Les projets ouverts sont présélectionnés.
 - Le menu Contrôle des acomptes clients apparaît dans la rubrique Rapports et sur le rapport lui-même.
 
 ## 1.26.1 (24/11/2026)

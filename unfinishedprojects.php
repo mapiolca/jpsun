@@ -25,6 +25,7 @@ if (!$res) {
 }
 
 require_once DOL_DOCUMENT_ROOT.'/core/class/html.form.class.php';
+require_once DOL_DOCUMENT_ROOT.'/core/class/html.formprojet.class.php';
 require_once DOL_DOCUMENT_ROOT.'/projet/class/project.class.php';
 require_once DOL_DOCUMENT_ROOT.'/societe/class/societe.class.php';
 dol_include_once('/jpsun/class/jpsununfinishedprojectreport.class.php');
@@ -58,6 +59,10 @@ $limit = GETPOSTINT('limit');
 $searchProjectRef = GETPOST('search_project_ref', 'alphanohtml');
 $searchProjectTitle = GETPOST('search_project_title', 'alphanohtml');
 $searchThirdparty = GETPOST('search_thirdparty', 'alphanohtml');
+$rawStatuses = GETPOST('search_project_status', 'array:int');
+$searchStatuses = GETPOSTISSET('search_project_status_filter') || $rawStatuses
+	? array_values(array_intersect(JpsunUnfinishedProjectReport::PROJECT_STATUSES, $rawStatuses))
+	: array(Project::STATUS_VALIDATED);
 $searchEntities = array_values(array_unique(array_filter(array_map('intval', (array) GETPOST('search_entities', 'array')), static function ($value) {
 	return $value > 0;
 })));
@@ -80,6 +85,7 @@ if (GETPOST('button_removefilter_x', 'alpha') || GETPOST('button_removefilter.x'
 	$searchProjectTitle = '';
 	$searchThirdparty = '';
 	$searchEntities = array();
+	$searchStatuses = array(Project::STATUS_VALIDATED);
 	$page = 0;
 }
 if (GETPOST('button_search_x', 'alpha') || GETPOST('button_search', 'alpha')) {
@@ -103,6 +109,7 @@ $arrayfields = array(
 	'project_ref' => array('label' => $langs->trans('Project'), 'checked' => 1, 'position' => 20),
 	'project_title' => array('label' => $langs->trans('Label'), 'checked' => 1, 'position' => 30),
 	'thirdparty_name' => array('label' => $langs->trans('ThirdParty'), 'checked' => 1, 'position' => 40),
+	'project_status' => array('label' => $langs->trans('Status'), 'checked' => 1, 'position' => 45),
 	'orders_ht' => array('label' => $langs->trans('JpsunUnfinishedProjectsOrdersHT'), 'checked' => 1, 'position' => 50),
 	'deposits_ht' => array('label' => $langs->trans('JpsunUnfinishedProjectsDepositsHT'), 'checked' => 1, 'position' => 60),
 	'invoices_ht' => array('label' => $langs->trans('JpsunUnfinishedProjectsInvoicesHT'), 'checked' => 1, 'position' => 70),
@@ -130,6 +137,7 @@ $filters = array(
 	'project_title' => $searchProjectTitle,
 	'thirdparty' => $searchThirdparty,
 	'entities' => $searchEntities,
+	'statuses' => $searchStatuses,
 );
 $rows = $report->fetchRows($user, $filters, $sortfield, $sortorder);
 if ($rows === false) {
@@ -202,11 +210,16 @@ if ($searchThirdparty !== '') {
 foreach ($searchEntities as $entityId) {
 	$param .= '&search_entities[]='.$entityId;
 }
+$param .= '&search_project_status_filter=1';
+foreach ($searchStatuses as $status) {
+	$param .= '&search_project_status[]='.$status;
+}
 
 $title = $langs->trans('JpsunUnfinishedProjectsTitle');
 llxHeader('', $title, '', '', 0, 0, '', '', '', 'mod-jpsun page-unfinishedprojects');
 
 $form = new Form($db);
+$formproject = new FormProjets($db);
 
 print '<form method="POST" id="searchFormList" action="'.dol_escape_htmltag($pageUrl).'">' . "\n";
 print '<input type="hidden" name="token" value="'.newToken().'">';
@@ -216,11 +229,17 @@ print '<input type="hidden" name="sortfield" value="'.dol_escape_htmltag($sortfi
 print '<input type="hidden" name="sortorder" value="'.dol_escape_htmltag($sortorder).'">';
 print '<input type="hidden" name="mainmenu" value="accountancy">';
 print '<input type="hidden" name="leftmenu" value="jpsun_unfinished_projects">';
+print '<input type="hidden" name="search_project_status_filter" value="1">';
 
 // Dolibarr v20 needs one look-ahead row to render the next-page arrow.
 print_barre_liste($title, $page, $pageUrl, $param, $sortfield, $sortorder, '', $numForNavigation, $totalnboflines, 'accounting', 0, '', '', $limit, 0, 0, 1);
 
 $selectedfields = $form->multiSelectArrayWithCheckbox('selectedfields', $arrayfields, $contextpage, $conf->main_checkbox_left_column);
+if (empty($arrayfields['project_status']['checked'])) {
+	foreach ($searchStatuses as $status) {
+		print '<input type="hidden" name="search_project_status[]" value="'.$status.'">';
+	}
+}
 
 print '<div class="div-table-responsive">';
 print '<table class="tagtable nobottomiftotal liste">' . "\n";
@@ -242,6 +261,8 @@ foreach ($arrayfields as $key => $field) {
 		print '<input class="flat maxwidth150" type="text" name="search_project_title" value="'.dol_escape_htmltag($searchProjectTitle).'">';
 	} elseif ($key === 'thirdparty_name') {
 		print '<input class="flat maxwidth150" type="text" name="search_thirdparty" value="'.dol_escape_htmltag($searchThirdparty).'">';
+	} elseif ($key === 'project_status') {
+		$formproject->selectProjectsStatus($searchStatuses, 1, 'search_project_status');
 	}
 	print '</td>';
 }
@@ -290,6 +311,8 @@ $projectStatic = new Project($db);
 $thirdpartyStatic = new Societe($db);
 foreach ($pageRows as $row) {
 	print '<tr class="oddeven">';
+	$projectStatic->status = $row['project_status'];
+	$projectStatic->statut = $row['project_status'];
 	if ($conf->main_checkbox_left_column) {
 		print '<td></td>';
 	}
@@ -306,8 +329,6 @@ foreach ($pageRows as $row) {
 			$projectStatic->title = $row['project_title'];
 			$projectStatic->entity = $row['entity'];
 			$projectStatic->public = $row['project_public'];
-			$projectStatic->status = Project::STATUS_VALIDATED;
-			$projectStatic->statut = Project::STATUS_VALIDATED;
 			print '<td>'.$projectStatic->getNomUrl(1).'</td>';
 		} elseif ($key === 'project_title') {
 			print '<td>'.dol_escape_htmltag($row['project_title']).'</td>';
@@ -322,6 +343,8 @@ foreach ($pageRows as $row) {
 				print '<span class="opacitymedium">'.$langs->trans('None').'</span>';
 			}
 			print '</td>';
+		} elseif ($key === 'project_status') {
+			print '<td class="center">'.$projectStatic->getLibStatut(5).'</td>';
 		} elseif (in_array($key, $amountFields, true)) {
 			print '<td class="right nowrap">';
 			$value = $row[$key];
