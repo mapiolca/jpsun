@@ -139,6 +139,10 @@ if ($mode === 'page') {
 	} else {
 		$output = $association->getSelection($user, $input['deposit_ids'], $input['type'], $cutoff);
 	}
+} elseif ($mode === 'association_historical_lines') {
+	require_once __DIR__.'/../class/jpsuncustomerdepositassociation.class.php';
+	$association = new JpsunCustomerDepositAssociation($db);
+	$output = array('lines' => $association->getHistoricalLines((int) $input['invoice_id'], (int) $input['deposit_id']));
 } elseif ($mode === 'association_targets') {
 	require_once __DIR__.'/../class/jpsuncustomerdepositassociation.class.php';
 	$cutoff = strtotime('2026-12-01');

@@ -240,22 +240,50 @@ class JpsunCustomerDepositAssociation
 
 	/**
 	 * @param int $invoiceid Invoice already checked against the selected deposit
-	 * @return array<int,string> Candidate lines carrying an existing reduction
+	 * @param int $depositid Deposit selected in the report
+	 * @return array<int,string>|null Candidate lines, or null on query failure
 	 */
-	public function getHistoricalLines($invoiceid)
+	public function getHistoricalLines($invoiceid, $depositid)
 	{
 		global $langs;
-		$invoice = new Facture($this->db);
 		$options = array();
-		if ($invoice->fetch($invoiceid) > 0) {
-			foreach ($invoice->lines as $line) {
-				if ($line instanceof FactureLigne && (float) $line->total_ttc < 0 && empty($line->fk_remise_except)) {
-					$label = trim(dol_string_nohtmltag($line->desc ?: $line->label));
-					$options[$line->id] = $langs->transnoentities('Line').' '.$line->rang.' — '.dol_trunc($label, 60).' — '.price($line->total_ttc);
-				}
-			}
+		$resql = $this->db->query($this->historicalLinesSql($invoiceid, $depositid).' ORDER BY l.rang, l.rowid');
+		if (!$resql) {
+			return null;
 		}
+		while (is_object($line = $this->db->fetch_object($resql))) {
+			$label = trim(dol_string_nohtmltag((string) ($line->description ?: $line->label)));
+			$options[(int) $line->rowid] = $langs->transnoentities('Line').' '.$line->rang.' — '.dol_trunc($label, 60)
+				.' — '.$langs->transnoentities('TotalHT').' '.price($line->total_ht);
+		}
+		$this->db->free($resql);
 		return $options;
+	}
+
+	/**
+	 * Include legacy lines that already point to the source credit but lack its reverse link.
+	 * @param int $invoiceid Scoped invoice
+	 * @param int $depositid Scoped deposit
+	 * @return string Candidate query shared by selection and confirmation
+	 */
+	private function historicalLinesSql($invoiceid, $depositid)
+	{
+		global $conf;
+		$prefix = $this->db->prefix();
+		$sql = 'SELECT l.rowid, l.rang, l.description, l.label, l.total_ht, l.total_tva, l.total_ttc,';
+		$sql .= ' l.total_localtax1, l.total_localtax2, l.tva_tx, l.vat_src_code, l.fk_remise_except, i.multicurrency_code';
+		$sql .= ' FROM '.$prefix.'facturedet AS l';
+		$sql .= ' INNER JOIN '.$prefix.'facture AS i ON i.rowid = l.fk_facture';
+		$sql .= ' INNER JOIN '.$prefix.'facture AS d ON d.rowid = '.$depositid.' AND d.entity = i.entity AND d.fk_soc = i.fk_soc';
+		$sql .= ' LEFT JOIN '.$prefix.'societe_remise_except AS r ON r.rowid = l.fk_remise_except';
+		$sql .= ' AND r.entity = i.entity AND r.fk_soc = i.fk_soc AND r.fk_facture_source = d.rowid AND r.discount_type = 0';
+		$sql .= ' WHERE i.rowid = '.$invoiceid.' AND i.entity = '.((int) $conf->entity);
+		$sql .= ' AND (l.total_ht < 0 OR l.total_ttc < 0)';
+		$sql .= ' AND (COALESCE(l.fk_remise_except, 0) <= 0';
+		$sql .= " OR (r.description LIKE '(DEPOSIT)%' AND COALESCE(r.fk_facture, 0) = 0 AND COALESCE(r.fk_facture_line, 0) = 0))";
+		$sql .= ' AND NOT EXISTS (SELECT 1 FROM '.$prefix.'societe_remise_except AS used';
+		$sql .= ' WHERE used.fk_facture_line = l.rowid AND used.entity = i.entity AND used.discount_type = 0)';
+		return $sql;
 	}
 
 	/**
@@ -269,18 +297,14 @@ class JpsunCustomerDepositAssociation
 	private function consumeHistoricalCredit($user, $deposit, $invoiceid, $lineid)
 	{
 		global $conf;
-		$sql = 'SELECT rowid FROM '.$this->db->prefix().'facturedet WHERE rowid = '.$lineid.' AND fk_facture = '.$invoiceid.' FOR UPDATE';
+		$sql = $this->historicalLinesSql($invoiceid, (int) $deposit->id).' AND l.rowid = '.$lineid.' FOR UPDATE';
 		$resql = $this->db->query($sql);
 		if (!$resql) {
 			return 'Error';
 		}
-		$locked = $this->db->fetch_object($resql);
+		$line = $this->db->fetch_object($resql);
 		$this->db->free($resql);
-		$line = new FactureLigne($this->db);
-		$invoice = new Facture($this->db);
-		if (!$locked || $line->fetch($lineid) <= 0 || !empty($line->fk_remise_except) || $invoice->fetch($invoiceid) <= 0
-			|| (float) $line->total_ttc >= 0
-			|| (!empty($invoice->multicurrency_code) && $invoice->multicurrency_code !== $conf->currency)
+		if (!$line || (!empty($line->multicurrency_code) && $line->multicurrency_code !== $conf->currency)
 			|| (!empty($deposit->multicurrency_code) && $deposit->multicurrency_code !== $conf->currency)) {
 			return 'DepositControlHistoryLineMismatch';
 		}
@@ -303,6 +327,21 @@ class JpsunCustomerDepositAssociation
 		}
 		$credit = new DiscountAbsolute($this->db);
 		if ($existing) {
+			if ((int) $line->fk_remise_except > 0 && (int) $line->fk_remise_except !== (int) $existing->rowid) {
+				return 'DepositControlHistoryLineMismatch';
+			}
+			$sql = 'SELECT l.rowid FROM '.$this->db->prefix().'facturedet AS l';
+			$sql .= ' INNER JOIN '.$this->db->prefix().'facture AS i ON i.rowid = l.fk_facture';
+			$sql .= ' WHERE i.entity = '.((int) $conf->entity).' AND l.fk_remise_except = '.((int) $existing->rowid).' AND l.rowid <> '.$lineid;
+			$resql = $this->db->query($sql.$this->db->plimit(1).' FOR UPDATE');
+			if (!$resql) {
+				return 'Error';
+			}
+			$used = $this->db->fetch_object($resql);
+			$this->db->free($resql);
+			if ($used) {
+				return 'DepositControlAlreadyConsumed';
+			}
 			if ($credit->fetch((int) $existing->rowid) <= 0) {
 				return 'Error';
 			}
@@ -322,8 +361,10 @@ class JpsunCustomerDepositAssociation
 			return 'DepositControlHistoryLineMismatch';
 		}
 		// The existing invoice line proves the application, not the receipt of a payment.
+		$invoiceLine = new FactureLigne($this->db);
 		if ((!$existing && $credit->create($user) <= 0)
-			|| $line->setValueFrom('fk_remise_except', $credit->id, '', $lineid, 'int', '', $user, '', '') < 0
+			|| ((int) $line->fk_remise_except !== (int) $credit->id
+				&& $invoiceLine->setValueFrom('fk_remise_except', $credit->id, '', $lineid, 'int', '', $user, '', '') < 0)
 			|| $credit->link_to_invoice($lineid, 0) <= 0) {
 			return 'Error';
 		}
@@ -397,10 +438,13 @@ class JpsunCustomerDepositAssociation
 		if (!$current || $current->calculation['status'] !== 'DepositControlOutstanding') {
 			return 0;
 		}
-		$sql = 'SELECT rowid, amount_ttc, description FROM '.$this->db->prefix().'societe_remise_except';
-		$sql .= ' WHERE entity = '.$entity.' AND discount_type = 0 AND fk_facture_source = '.((int) $deposit->id);
-		$sql .= ' AND fk_soc = '.((int) $deposit->socid).' AND COALESCE(fk_facture_line, 0) = 0 AND COALESCE(fk_facture, 0) = 0';
-		$sql .= ' ORDER BY rowid FOR UPDATE';
+		$prefix = $this->db->prefix();
+		$sql = 'SELECT r.rowid, r.amount_ttc, r.description, EXISTS (SELECT 1 FROM '.$prefix.'facturedet AS l';
+		$sql .= ' INNER JOIN '.$prefix.'facture AS i ON i.rowid = l.fk_facture AND i.entity = r.entity';
+		$sql .= ' WHERE l.fk_remise_except = r.rowid) AS has_line FROM '.$prefix.'societe_remise_except AS r';
+		$sql .= ' WHERE r.entity = '.$entity.' AND r.discount_type = 0 AND r.fk_facture_source = '.((int) $deposit->id);
+		$sql .= ' AND r.fk_soc = '.((int) $deposit->socid).' AND COALESCE(r.fk_facture_line, 0) = 0 AND COALESCE(r.fk_facture, 0) = 0';
+		$sql .= ' ORDER BY r.rowid FOR UPDATE';
 		$resql = $this->db->query($sql);
 		if (!$resql) {
 			return -1;
@@ -409,6 +453,10 @@ class JpsunCustomerDepositAssociation
 		$total = 0.0;
 		while (is_object($credit = $this->db->fetch_object($resql))) {
 			if (strpos((string) $credit->description, '(DEPOSIT)') === 0 && (float) $credit->amount_ttc > 0) {
+				if ((int) $credit->has_line > 0) {
+					$this->db->free($resql);
+					return 0;
+				}
 				$credits[] = (int) $credit->rowid;
 				$total += (float) $credit->amount_ttc;
 			}

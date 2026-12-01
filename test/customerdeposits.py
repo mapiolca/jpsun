@@ -276,6 +276,43 @@ class DepositControlTest(unittest.TestCase):
         selection = self.run_worker(mode='association_selection', deposit_ids=[4], type='facture')
         self.assertEqual(selection['error'], 'DepositControlAlreadyConsumed')
 
+    def test_historical_line_selector_handles_negative_ht_and_existing_forward_links(self):
+        self.db.executescript("""
+            ALTER TABLE fixture_facture ADD COLUMN multicurrency_code TEXT;
+            ALTER TABLE fixture_facturedet ADD COLUMN description TEXT;
+            ALTER TABLE fixture_facturedet ADD COLUMN label TEXT;
+            ALTER TABLE fixture_facturedet ADD COLUMN rang INTEGER;
+            ALTER TABLE fixture_facturedet ADD COLUMN total_ht REAL;
+            ALTER TABLE fixture_facturedet ADD COLUMN total_tva REAL;
+            ALTER TABLE fixture_facturedet ADD COLUMN total_ttc REAL;
+            ALTER TABLE fixture_facturedet ADD COLUMN total_localtax1 REAL;
+            ALTER TABLE fixture_facturedet ADD COLUMN total_localtax2 REAL;
+            ALTER TABLE fixture_facturedet ADD COLUMN tva_tx REAL;
+            ALTER TABLE fixture_facturedet ADD COLUMN vat_src_code TEXT;
+            ALTER TABLE fixture_facturedet ADD COLUMN fk_remise_except INTEGER;
+            ALTER TABLE fixture_societe_remise_except ADD COLUMN rowid INTEGER;
+            ALTER TABLE fixture_societe_remise_except ADD COLUMN fk_soc INTEGER;
+            ALTER TABLE fixture_societe_remise_except ADD COLUMN description TEXT;
+            INSERT INTO fixture_societe_remise_except
+                (rowid,fk_facture_source,amount_ttc,discount_type,entity,fk_soc,description)
+                VALUES(200,4,1497,0,1,1,'(DEPOSIT)'), (201,1,40,0,1,1,'(DEPOSIT)');
+            UPDATE fixture_facturedet SET total_ht=-40 WHERE rowid=100;
+            INSERT INTO fixture_facturedet (rowid,fk_facture,description,rang,total_ht,total_ttc,fk_remise_except)
+                VALUES (104,10,'Historical free line',1,-1418.96,0,NULL),
+                       (105,10,'Existing link to this deposit',2,-1418.96,-1497,200),
+                       (106,10,'Existing link to another deposit',3,-1418.96,-1497,201),
+                       (107,10,'Wrong sign',4,1418.96,1497,NULL),
+                       (108,10,'Missing credit',5,-1418.96,-1497,999);
+        """)
+        options = dict(mode='association_historical_lines', invoice_id=10, deposit_id=4)
+        lines = self.run_worker(**options)['lines']
+        self.assertEqual(list(lines), ['104', '105'])
+        self.assertIn('Historical free line', lines['104'])
+        self.assertIn('Existing link to this deposit', lines['105'])
+        self.assertIsNone(self.run_worker(**options, fail_query=1)['lines'])
+        self.db.execute('UPDATE fixture_facture SET entity=2 WHERE rowid=10')
+        self.assertEqual(self.run_worker(**options)['lines'], [])
+
     def test_native_page_number_is_one_based_and_preserves_filters(self):
         page = dict(mode='page', page_path=str(self.page_module / 'customerdeposits.php'))
         date = dict(date_cutoffday='1', date_cutoffmonth='12', date_cutoffyear='2026')

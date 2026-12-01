@@ -221,8 +221,10 @@ if ($preparingassociation || ($confirmingassociation && GETPOST('confirm', 'aZ')
 		if (!isset($associationselection['targets'][$associationtarget])) {
 			$error = $associationselection['error'] ?: 'DepositControlInvalidAssociation';
 		} else {
-			$historicalLines = $association->getHistoricalLines((int) substr($associationtarget, strlen('facturehistory_')));
-			if (!$historicalLines) {
+			$historicalLines = $association->getHistoricalLines((int) substr($associationtarget, strlen('facturehistory_')), $selecteddeposits[0]);
+			if ($historicalLines === null) {
+				$error = 'Error';
+			} elseif (!$historicalLines) {
 				$error = 'DepositControlHistoryNoLine';
 			}
 		}
