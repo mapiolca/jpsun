@@ -187,6 +187,7 @@ $associationtarget = GETPOST('association_target', 'aZ09');
 $associationline = GETPOSTINT('association_line');
 $choosingline = GETPOSTINT('association_pick_line') === 1;
 $historicalLines = array();
+$blockedHistoricalLines = array();
 $historical = $associationtype === 'facture' && strpos($associationtarget, 'facturehistory_') === 0;
 if ($preparingassociation || ($confirmingassociation && GETPOST('confirm', 'aZ') === 'yes')) {
 	if ($reshook < 0) {
@@ -217,15 +218,20 @@ if ($preparingassociation || ($confirmingassociation && GETPOST('confirm', 'aZ')
 	if ($selecteddeposits && min($selecteddeposits) > 0) {
 		$associationselection = $association->getSelection($user, $selecteddeposits, $associationtype, $date_cutoff);
 	}
-	if ($confirmingassociation && $historical && in_array($error, array('', 'DepositControlHistoryLineMismatch', 'DepositControlSelectHistoryLine'), true)) {
+	if ($confirmingassociation && $historical && in_array($error, array('', 'DepositControlHistoryLineMismatch', 'DepositControlSelectHistoryLine',
+		'DepositControlHistoryLineOtherCredit', 'DepositControlHistoryLineUsedCredit'), true)) {
 		if (!isset($associationselection['targets'][$associationtarget])) {
 			$error = $associationselection['error'] ?: 'DepositControlInvalidAssociation';
 		} else {
-			$historicalLines = $association->getHistoricalLines((int) substr($associationtarget, strlen('facturehistory_')), $selecteddeposits[0]);
-			if ($historicalLines === null) {
+			$lineSelection = $association->getHistoricalLines((int) substr($associationtarget, strlen('facturehistory_')), $selecteddeposits[0]);
+			if ($lineSelection === null) {
 				$error = 'Error';
-			} elseif (!$historicalLines) {
-				$error = 'DepositControlHistoryNoLine';
+			} else {
+				$historicalLines = $lineSelection['options'];
+				$blockedHistoricalLines = $lineSelection['blocked'];
+				if (!$historicalLines) {
+					$error = $blockedHistoricalLines ? 'DepositControlHistoryBlockedLines' : 'DepositControlHistoryNoLine';
+				}
 			}
 		}
 	}
@@ -269,6 +275,9 @@ if ($associationselection['targets']) {
 		$modaltitle = $langs->transnoentities('DepositControlHistoricalMatch');
 		$selectiontext .= ' — '.dol_escape_htmltag($associationselection['targets'][$associationtarget]);
 		$selectiontext .= '<div class="opacitymedium">'.$langs->trans('DepositControlHistorySelectHelp').'</div>';
+	}
+	if ($blockedHistoricalLines) {
+		$selectiontext .= '<div class="opacitymedium">'.implode('<br>', array_map('dol_escape_htmltag', $blockedHistoricalLines)).'</div>';
 	}
 	$formquestion = array(
 		'text' => $selectiontext,

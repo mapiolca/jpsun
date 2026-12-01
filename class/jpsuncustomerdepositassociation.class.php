@@ -241,27 +241,34 @@ class JpsunCustomerDepositAssociation
 	/**
 	 * @param int $invoiceid Invoice already checked against the selected deposit
 	 * @param int $depositid Deposit selected in the report
-	 * @return array<int,string>|null Candidate lines, or null on query failure
+	 * @return array{options:array<int,string>,blocked:list<string>}|null Invoice lines, or null on query failure
 	 */
 	public function getHistoricalLines($invoiceid, $depositid)
 	{
 		global $langs;
 		$options = array();
+		$blocked = array();
 		$resql = $this->db->query($this->historicalLinesSql($invoiceid, $depositid).' ORDER BY l.rang, l.rowid');
 		if (!$resql) {
 			return null;
 		}
 		while (is_object($line = $this->db->fetch_object($resql))) {
 			$label = trim(dol_string_nohtmltag((string) ($line->description ?: $line->label)));
-			$options[(int) $line->rowid] = $langs->transnoentities('Line').' '.$line->rang.' — '.dol_trunc($label, 60)
-				.' — '.$langs->transnoentities('TotalHT').' '.price($line->total_ht);
+			$label = $langs->transnoentities('Line').' '.$line->rang.' — '.dol_trunc($label, 60)
+				.' — '.$langs->transnoentities('TotalHT').' '.price((float) $line->total_ht);
+			$error = $this->getHistoricalLineError($line);
+			if ($error === '') {
+				$options[(int) $line->rowid] = $label;
+			} else {
+				$blocked[] = $label.' — '.$langs->transnoentities($error);
+			}
 		}
 		$this->db->free($resql);
-		return $options;
+		return array('options' => $options, 'blocked' => $blocked);
 	}
 
 	/**
-	 * Include legacy lines that already point to the source credit but lack its reverse link.
+	 * Include negative lines even when their credit flags prevent an association.
 	 * @param int $invoiceid Scoped invoice
 	 * @param int $depositid Scoped deposit
 	 * @return string Candidate query shared by selection and confirmation
@@ -271,19 +278,33 @@ class JpsunCustomerDepositAssociation
 		global $conf;
 		$prefix = $this->db->prefix();
 		$sql = 'SELECT l.rowid, l.rang, l.description, l.label, l.total_ht, l.total_tva, l.total_ttc,';
-		$sql .= ' l.total_localtax1, l.total_localtax2, l.tva_tx, l.vat_src_code, l.fk_remise_except, i.multicurrency_code';
+		$sql .= ' l.total_localtax1, l.total_localtax2, l.tva_tx, l.vat_src_code, l.fk_remise_except, i.multicurrency_code,';
+		$sql .= ' CASE WHEN COALESCE(l.fk_remise_except, 0) > 0 AND r.rowid IS NULL THEN 1 ELSE 0 END AS orphan_credit,';
+		$sql .= " CASE WHEN r.rowid IS NOT NULL AND COALESCE(r.entity, 0) = i.entity AND COALESCE(r.fk_soc, 0) = i.fk_soc";
+		$sql .= " AND r.fk_facture_source = d.rowid AND r.discount_type = 0 AND r.description LIKE '(DEPOSIT)%' THEN 1 ELSE 0 END AS matching_credit,";
+		$sql .= ' CASE WHEN COALESCE(r.fk_facture, 0) > 0 OR COALESCE(r.fk_facture_line, 0) > 0';
+		$sql .= ' OR EXISTS (SELECT 1 FROM '.$prefix.'societe_remise_except AS consumed';
+		$sql .= ' WHERE consumed.fk_facture_line = l.rowid AND consumed.entity = i.entity AND consumed.discount_type = 0)';
+		$sql .= ' THEN 1 ELSE 0 END AS used_credit';
 		$sql .= ' FROM '.$prefix.'facturedet AS l';
 		$sql .= ' INNER JOIN '.$prefix.'facture AS i ON i.rowid = l.fk_facture';
 		$sql .= ' INNER JOIN '.$prefix.'facture AS d ON d.rowid = '.$depositid.' AND d.entity = i.entity AND d.fk_soc = i.fk_soc';
 		$sql .= ' LEFT JOIN '.$prefix.'societe_remise_except AS r ON r.rowid = l.fk_remise_except';
-		$sql .= ' AND r.entity = i.entity AND r.fk_soc = i.fk_soc AND r.fk_facture_source = d.rowid AND r.discount_type = 0';
 		$sql .= ' WHERE i.rowid = '.$invoiceid.' AND i.entity = '.((int) $conf->entity);
 		$sql .= ' AND (l.total_ht < 0 OR l.total_ttc < 0)';
-		$sql .= ' AND (COALESCE(l.fk_remise_except, 0) <= 0';
-		$sql .= " OR (r.description LIKE '(DEPOSIT)%' AND COALESCE(r.fk_facture, 0) = 0 AND COALESCE(r.fk_facture_line, 0) = 0))";
-		$sql .= ' AND NOT EXISTS (SELECT 1 FROM '.$prefix.'societe_remise_except AS used';
-		$sql .= ' WHERE used.fk_facture_line = l.rowid AND used.entity = i.entity AND used.discount_type = 0)';
 		return $sql;
+	}
+
+	/**
+	 * @param stdClass $line Row from historicalLinesSql()
+	 * @return string Blocking explanation, or empty for a selectable line
+	 */
+	private function getHistoricalLineError($line)
+	{
+		if ((int) $line->fk_remise_except > 0 && !(int) $line->orphan_credit && !(int) $line->matching_credit) {
+			return 'DepositControlHistoryLineOtherCredit';
+		}
+		return (int) $line->used_credit ? 'DepositControlHistoryLineUsedCredit' : '';
 	}
 
 	/**
@@ -308,6 +329,10 @@ class JpsunCustomerDepositAssociation
 			|| (!empty($deposit->multicurrency_code) && $deposit->multicurrency_code !== $conf->currency)) {
 			return 'DepositControlHistoryLineMismatch';
 		}
+		$error = $this->getHistoricalLineError($line);
+		if ($error !== '') {
+			return $error;
+		}
 
 		$sql = 'SELECT rowid, fk_soc, fk_facture, fk_facture_line FROM '.$this->db->prefix().'societe_remise_except';
 		$sql .= ' WHERE discount_type = 0 AND entity = '.((int) $conf->entity);
@@ -327,7 +352,7 @@ class JpsunCustomerDepositAssociation
 		}
 		$credit = new DiscountAbsolute($this->db);
 		if ($existing) {
-			if ((int) $line->fk_remise_except > 0 && (int) $line->fk_remise_except !== (int) $existing->rowid) {
+			if ((int) $line->matching_credit && (int) $line->fk_remise_except !== (int) $existing->rowid) {
 				return 'DepositControlHistoryLineMismatch';
 			}
 			$sql = 'SELECT l.rowid FROM '.$this->db->prefix().'facturedet AS l';

@@ -305,13 +305,18 @@ class DepositControlTest(unittest.TestCase):
                        (108,10,'Missing credit',5,-1418.96,-1497,999);
         """)
         options = dict(mode='association_historical_lines', invoice_id=10, deposit_id=4)
-        lines = self.run_worker(**options)['lines']
-        self.assertEqual(list(lines), ['104', '105'])
+        result = self.run_worker(**options)['lines']
+        lines = result['options']
+        self.assertEqual(list(lines), ['104', '105', '108'])
         self.assertIn('Historical free line', lines['104'])
         self.assertIn('Existing link to this deposit', lines['105'])
+        self.assertIn('Missing credit', lines['108'])
+        self.assertTrue(any('This line or its credit is already used' in line for line in result['blocked']))
+        self.assertTrue(any('Existing link to another deposit' in line and 'another discount or credit' in line
+                            for line in result['blocked']))
         self.assertIsNone(self.run_worker(**options, fail_query=1)['lines'])
         self.db.execute('UPDATE fixture_facture SET entity=2 WHERE rowid=10')
-        self.assertEqual(self.run_worker(**options)['lines'], [])
+        self.assertEqual(self.run_worker(**options)['lines'], {'options': [], 'blocked': []})
 
     def test_native_page_number_is_one_based_and_preserves_filters(self):
         page = dict(mode='page', page_path=str(self.page_module / 'customerdeposits.php'))
