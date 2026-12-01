@@ -1,5 +1,9 @@
 # JPSUN - Notes de versions (ChangeLog)
 
+## 1.26.2 (01/12/2026)
+
+- À l’activation ou à la réactivation après mise à jour, les références enregistrées aux anciens widgets de puissance crête sont retirées dans l’entité courante. Le graphique de chiffre d’affaires par catégorie reste disponible.
+
 ## 1.26.1 (24/11/2026)
 
 - Modèle de facture JPSUN : espacement régulier des champs de l’en-tête et des références liées, y compris sur plusieurs lignes. Les libellés « Émetteur » et « Adressé à », les cadres et le début du tableau descendent ensemble quand l’en-tête s’allonge.
