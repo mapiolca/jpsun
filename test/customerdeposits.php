@@ -63,6 +63,10 @@ class DepositFixtureDatabase
 	public $queries = array();
 	public $error = '';
 	public $stopAtQuery = false;
+	public $transactions = array();
+	public function begin() { $this->transactions[] = 'begin'; return 1; }
+	public function rollback() { $this->transactions[] = 'rollback'; return 1; }
+	public function num_rows($result) { return count($result->rows); }
 	public function prefix() { return MAIN_DB_PREFIX; }
 	public function escape($value) { return str_replace("'", "''", $value); }
 	public function sanitize($value) {
@@ -77,7 +81,7 @@ class DepositFixtureDatabase
 		if (strpos($sql, 'SELECT ') !== 0) { throw new RuntimeException('Unexpected write'); }
 		$this->queries[] = $sql;
 		if ($this->stopAtQuery) { throw new DepositFixturePageStop('Query reached'); }
-		echo json_encode(array('sql' => $sql), JSON_THROW_ON_ERROR)."\n";
+		fwrite(STDOUT, json_encode(array('sql' => $sql), JSON_THROW_ON_ERROR)."\n");
 		fflush(STDOUT);
 		$reply = json_decode(trim(fgets(STDIN)), true, 512, JSON_THROW_ON_ERROR);
 		if (isset($reply['error'])) { $this->error = $reply['error']; return false; }
@@ -103,20 +107,50 @@ if ($mode === 'page') {
 	function accessforbidden($message = '', $printheader = 1, $printfooter = 1, $showonlymessage = 0, $params = null) {
 		throw new DepositFixturePageStop('Forbidden', 403);
 	}
-	$_SERVER['REQUEST_METHOD'] = 'GET';
+	$_SERVER['REQUEST_METHOD'] = $input['method'] ?? 'GET';
 	$_SERVER['PHP_SELF'] = '/custom/jpsun/customerdeposits.php';
 	$_SESSION = array();
 	$_GET = $input['get'] ?? array();
-	$_POST = array();
-	$_REQUEST = $_GET;
-	$db->stopAtQuery = true;
+	$_POST = $input['post'] ?? array();
+	$_REQUEST = array_merge($_GET, $_POST);
+	$isTooltipRequest = isset($_GET['deposit_tooltip']);
+	$db->stopAtQuery = !$isTooltipRequest;
+	ob_start();
 	try {
 		include $input['page_path'];
-		throw new RuntimeException('Page did not stop at its access guard or first query');
+		if (!$isTooltipRequest) {
+			throw new RuntimeException('Page did not stop at its access guard or first query');
+		}
+		$output = array('html' => ob_get_contents(), 'status' => http_response_code() ?: 200);
 	} catch (DepositFixturePageStop $exception) {
 		$output = array('denied' => $exception->getCode() === 403, 'queries' => $db->queries,
 			'cutoff' => isset($date_cutoff) ? $date_cutoff : null,
 			'filter' => $filter ?? array(), 'page' => $page ?? null);
+	} finally {
+		ob_end_clean();
+	}
+} elseif ($mode === 'association_selection') {
+	require_once __DIR__.'/../class/jpsuncustomerdepositassociation.class.php';
+	$association = new JpsunCustomerDepositAssociation($db);
+	$cutoff = strtotime('2026-12-01');
+	if (isset($input['target'])) {
+		$output = array('error' => $association->associate($user, $input['deposit_ids'], $input['target'], $cutoff),
+			'transactions' => $db->transactions);
+	} else {
+		$output = $association->getSelection($user, $input['deposit_ids'], $input['type'], $cutoff);
+	}
+} elseif ($mode === 'association_historical_lines') {
+	require_once __DIR__.'/../class/jpsuncustomerdepositassociation.class.php';
+	$association = new JpsunCustomerDepositAssociation($db);
+	$output = array('lines' => $association->getHistoricalLines((int) $input['invoice_id'], (int) $input['deposit_id']));
+} elseif ($mode === 'association_targets') {
+	require_once __DIR__.'/../class/jpsuncustomerdepositassociation.class.php';
+	$cutoff = strtotime('2026-12-01');
+	$depositid = (int) $input['deposit_id'];
+	$report = new JpsunCustomerDepositReport($db);
+	$association = new JpsunCustomerDepositAssociation($db);
+	if ($report->fetchAll($user, $cutoff, array('deposit_id' => $depositid), 1) > 0) {
+		$output = $association->getTargets($user, $report->lines[$depositid], $cutoff);
 	}
 } elseif ($mode === 'translations') {
 	foreach (file(__DIR__.'/../langs/en_US/jpsun.lang') as $entry) {
@@ -130,6 +164,10 @@ if ($mode === 'page') {
 	$module = new modJpsun($db);
 	$output = array('picto' => $module->picto, 'hooks' => $module->module_parts['hooks'], 'id' => $module->numero);
 } elseif ($mode === 'hook') {
+	$_SERVER['REQUEST_METHOD'] = 'GET';
+	$_SERVER['PHP_SELF'] = $input['script'] ?? '/accountancy/index.php';
+	$_GET = array('leftmenu' => $input['leftmenu'] ?? 'accountancy_report');
+	$_SESSION = array();
 	$hookmanager->initHooks(array('toprightmenu', 'leftblock'));
 	$menu = $input['menu'];
 	$action = '';

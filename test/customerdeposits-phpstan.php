@@ -16,11 +16,13 @@ if (!is_dir($runtime) && !mkdir($runtime, 0777, true)) {
 $bootstrap = "<?php\ndefine('DOL_DOCUMENT_ROOT', ".var_export($root, true).");\ndefine('DOL_VERSION', getenv('DOLIBARR_TEST_VERSION') ?: '24.0.0');\n";
 file_put_contents($runtime.'/phpstan-deposits-bootstrap.php', $bootstrap);
 $config = "parameters:\n    level: 5\n    phpVersion: 80000\n    dynamicConstantNames:\n        - DOL_VERSION\n    tmpDir: cache-deposits\n    bootstrapFiles:\n        - phpstan-deposits-bootstrap.php\n    paths:\n";
-foreach (array('customerdeposits.php', 'class/jpsuncustomerdepositreport.class.php', 'class/jpsuncustomerdepositcompatibility.class.php', 'admin/compatibility.php') as $file) {
+foreach (array('customerdeposits.php', 'ajax/customerdeposits.php', 'class/jpsuncustomerdepositreport.class.php', 'class/jpsuncustomerdepositcompatibility.class.php', 'class/jpsuncustomerdepositassociation.class.php', 'admin/compatibility.php') as $file) {
 	$config .= '        - '.json_encode(realpath(__DIR__.'/../'.$file))."\n";
 }
 $config .= "    scanDirectories:\n        - ".json_encode($root)."\n    scanFiles:\n";
-foreach (array('lib/jpsun.lib.php', 'class/jpsuninvoicecompatibility.class.php', 'backport/v19/core/class/commonhookactions.class.php', 'lib/jpsun_delivery.lib.php', 'lib/jpsun_pdf_signature.lib.php') as $file) {
+foreach (array('lib/jpsun.lib.php', 'class/jpsuninvoicecompatibility.class.php', 'class/jpsundocumentmodeltranslations.class.php',
+	'class/jpsunsituationprogress.class.php', 'class/jpsunproposalcover.class.php',
+	'backport/v19/core/class/commonhookactions.class.php', 'lib/jpsun_delivery.lib.php', 'lib/jpsun_pdf_signature.lib.php') as $file) {
 	$config .= '        - '.json_encode(realpath(__DIR__.'/../'.$file))."\n";
 }
 file_put_contents($runtime.'/phpstan-deposits.neon', $config);

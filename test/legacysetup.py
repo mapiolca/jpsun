@@ -2,6 +2,7 @@
 """Regression checks: real descriptor, simulated installation services and SQLite dictionary."""
 import json
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -89,6 +90,8 @@ class LegacySetupTests(unittest.TestCase):
     def setUpClass(cls):
         if CORE is None or not (CORE / 'core/modules/DolibarrModules.class.php').is_file():
             raise RuntimeError('Usage: python test/legacysetup.py <Dolibarr htdocs>')
+        readme = (MODULE / 'README.md').read_text(encoding='utf-8')
+        cls.documented_version, = re.findall(r'^- Version : ([0-9]+\.[0-9]+\.[0-9]+)$', readme, re.MULTILINE)
         runtime = MODULE / 'test/.runtime'
         runtime.mkdir(exist_ok=True)
         cls.temp = tempfile.TemporaryDirectory(prefix='legacysetup-', dir=runtime)
@@ -110,7 +113,7 @@ class LegacySetupTests(unittest.TestCase):
         result = json.loads(process.stdout)
         self.assertEqual(result['result'], 1)
         self.assertEqual(result['tabs'], [])
-        self.assertEqual(result['version'], '1.26.2')
+        self.assertEqual(result['version'], self.documented_version)
         return result
 
     def test_fresh_and_repeated_activation_do_not_create_retired_fields(self):
