@@ -205,6 +205,8 @@ class DepositControlTest(unittest.TestCase):
     def test_batch_refuses_existing_links_and_consumption_outside_cutoff(self):
         self.db.executescript("""
             INSERT INTO fixture_facture VALUES(5,'D5',3,1,1,'2026-01-01','2026-01-01',1,100,NULL);
+            INSERT INTO fixture_facture VALUES(20,'Draft',0,1,1,'2026-11-01',NULL,0,100,NULL);
+            INSERT INTO fixture_paiement_facture VALUES(1,5,100);
             DELETE FROM fixture_element_element;
             DELETE FROM fixture_societe_remise_except;
         """)
@@ -215,15 +217,20 @@ class DepositControlTest(unittest.TestCase):
             INSERT INTO fixture_commande VALUES(2,'Later',1,'2027-01-01',NULL,NULL,1,1);
             INSERT INTO fixture_element_element VALUES(2,5,'commande','facture');
         """)
+        self.assertEqual(self.run_worker(**options, type='commande')['error'], 'DepositControlAlreadyLinkedOrder')
+        self.assertEqual(self.run_worker(**options, target='commande_1'),
+                         {'error': 'DepositControlAlreadyLinkedOrder', 'transactions': ['begin', 'rollback']})
+        invoice_options = dict(options, deposit_ids=[5])
+        self.assertEqual(self.run_worker(**invoice_options, type='facture')['targets'], {'facture_20': 'Draft'})
         for existing in (
             "INSERT INTO fixture_societe_remise_except VALUES(5, 10, 101, NULL, 0, 1)",
             "INSERT INTO fixture_societe_remise_except VALUES(5, 10, NULL, 11, 0, 1)",
         ):
-            self.assertEqual(self.run_worker(**options, type='commande')['error'], 'DepositControlAlreadyAssociated')
-            self.assertEqual(self.run_worker(**options, target='commande_1'),
-                             {'error': 'DepositControlAlreadyAssociated', 'transactions': ['begin', 'rollback']})
-            self.db.executescript('DELETE FROM fixture_element_element; DELETE FROM fixture_societe_remise_except; ' + existing)
-        self.assertEqual(self.run_worker(**options, type='commande')['error'], 'DepositControlAlreadyAssociated')
+            self.db.executescript('DELETE FROM fixture_societe_remise_except; ' + existing)
+            self.assertEqual(self.run_worker(**invoice_options, type='facture')['error'], 'DepositControlAlreadyConsumed')
+            self.assertEqual(self.run_worker(**invoice_options, target='facture_20'),
+                             {'error': 'DepositControlAlreadyConsumed', 'transactions': ['begin', 'rollback']})
+            self.assertEqual(self.run_worker(**options, type='commande')['error'], 'DepositControlAlreadyConsumed')
 
     def test_native_page_number_is_one_based_and_preserves_filters(self):
         page = dict(mode='page', page_path=str(self.page_module / 'customerdeposits.php'))

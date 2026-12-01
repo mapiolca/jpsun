@@ -81,11 +81,8 @@ class JpsunCustomerDepositAssociation
 
 		$ids = $this->db->sanitize(implode(',', $depositids));
 		$entity = (int) $conf->entity;
-		// Check all existing native relationships, including those outside the report cutoff.
-		$sql = "SELECT 1 FROM ".$this->db->prefix()."element_element";
-		$sql .= " WHERE (targettype = 'facture' AND fk_target IN (".$ids.") AND sourcetype IN ('commande', 'facture'))";
-		$sql .= " OR (sourcetype = 'facture' AND fk_source IN (".$ids.") AND targettype IN ('commande', 'facture'))";
-		$sql .= " UNION ALL SELECT 1 FROM ".$this->db->prefix()."societe_remise_except";
+		// A discount linked to an invoice blocks reuse even outside the report cutoff.
+		$sql = "SELECT 1 FROM ".$this->db->prefix()."societe_remise_except";
 		$sql .= " WHERE entity = ".$entity." AND discount_type = 0 AND fk_facture_source IN (".$ids.")";
 		$sql .= " AND (fk_facture > 0 OR fk_facture_line > 0)";
 		$resql = $this->db->query($sql.$this->db->plimit(1));
@@ -96,8 +93,25 @@ class JpsunCustomerDepositAssociation
 		$alreadyassociated = $this->db->fetch_object($resql);
 		$this->db->free($resql);
 		if ($alreadyassociated) {
-			$selection['error'] = 'DepositControlAlreadyAssociated';
+			$selection['error'] = 'DepositControlAlreadyConsumed';
 			return $selection;
+		}
+
+		if ($type === 'commande') {
+			$sql = "SELECT 1 FROM ".$this->db->prefix()."element_element";
+			$sql .= " WHERE (targettype = 'facture' AND fk_target IN (".$ids.") AND sourcetype = 'commande')";
+			$sql .= " OR (sourcetype = 'facture' AND fk_source IN (".$ids.") AND targettype = 'commande')";
+			$resql = $this->db->query($sql.$this->db->plimit(1));
+			if (!$resql) {
+				$selection['error'] = 'Error';
+				return $selection;
+			}
+			$alreadyassociated = $this->db->fetch_object($resql);
+			$this->db->free($resql);
+			if ($alreadyassociated) {
+				$selection['error'] = 'DepositControlAlreadyLinkedOrder';
+				return $selection;
+			}
 		}
 
 		$first = reset($selection['lines']);

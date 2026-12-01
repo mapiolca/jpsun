@@ -4,7 +4,7 @@
 
 - Contrôle des acomptes clients : acomptes émis sans encaissement inclus, état « Non encaissé » filtrable et filtres de dates vides au premier affichage.
 - Références avec pictogrammes pour les commandes et factures consommatrices, mention « Aucune » si la liste est vide et pagination native. Les infobulles donnent la légende des états et le détail des imputations à la date d’arrêté.
-- Actions de masse et modale natives pour associer un ou plusieurs acomptes à une commande ou imputer leurs crédits Dolibarr sur une facture brouillon du même client et de la même entité. Le lot est refusé en présence d’un acompte déjà associé ou consommé.
+- Actions de masse et modale natives pour associer un ou plusieurs acomptes à une commande ou imputer leurs crédits Dolibarr sur une facture brouillon du même client et de la même entité. Un lien avec une commande permet encore l’imputation sur facture. Un acompte déjà imputé ou une seconde liaison à une commande bloque le lot.
 - Projets non soldés : colonne Environnement après les colonnes métier, commandes de liste placées selon la préférence Dolibarr et un seul bouton CSV visible.
 - Le menu Contrôle des acomptes clients apparaît dans la rubrique Rapports et sur le rapport lui-même.
 
