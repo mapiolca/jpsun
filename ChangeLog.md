@@ -3,8 +3,10 @@
 ## 1.27.0 (01/12/2026)
 
 - Contrôle des acomptes clients : acomptes émis sans encaissement inclus, état « Non encaissé » filtrable et filtres de dates vides au premier affichage.
-- Références seules pour les commandes et factures consommatrices. Les infobulles donnent la légende des états et le détail des imputations à la date d’arrêté.
-- Sélection d’un acompte pour l’associer à une commande ou imputer son crédit Dolibarr disponible sur une facture brouillon du même client et de la même entité, dans la devise de la société.
+- Références avec pictogrammes pour les commandes et factures consommatrices, mention « Aucune » si la liste est vide et pagination native. Les infobulles donnent la légende des états et le détail des imputations à la date d’arrêté.
+- Actions de masse et modale natives pour associer un ou plusieurs acomptes à une commande ou imputer leurs crédits Dolibarr sur une facture brouillon du même client et de la même entité. Le lot est refusé en présence d’un acompte déjà associé ou consommé.
+- Projets non soldés : colonne Environnement après les colonnes métier, commandes de liste placées selon la préférence Dolibarr et un seul bouton CSV visible.
+- Le menu Contrôle des acomptes clients apparaît dans la rubrique Rapports et sur le rapport lui-même.
 
 ## 1.26.1 (24/11/2026)
 

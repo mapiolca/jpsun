@@ -98,7 +98,7 @@ class DepositControlTest(unittest.TestCase):
                     sql = message['sql']
                     self.assertTrue(sql.startswith('SELECT '), sql)
                     try:
-                        reply = {'rows': [dict(row) for row in self.db.execute(sql)]}
+                        reply = {'rows': [dict(row) for row in self.db.execute(sql.removesuffix(' FOR UPDATE'))]}
                     except Exception:
                         proc.kill()
                         raise
@@ -192,12 +192,46 @@ class DepositControlTest(unittest.TestCase):
 
     def test_association_actions_refuse_get_and_read_only_actors(self):
         page = dict(mode='page', page_path=str(self.page_module / 'customerdeposits.php'))
-        for action in ('prepare_association', 'confirm_association'):
-            denied_get = self.run_worker(**page, get={'action': action})
-            denied_post = self.run_worker(**page, method='POST', post={'action': action}, denied=['facture.creer'])
-            for denied in (denied_get, denied_post):
+        requests = (
+            {'massaction': 'associate_invoice', 'confirmmassaction': 'Confirm'},
+            {'action': 'confirm_deposit_association'},
+        )
+        for request in requests:
+            for denied in (self.run_worker(**page, get=request),
+                           self.run_worker(**page, method='POST', post=request, denied=['facture.creer'])):
                 self.assertTrue(denied['denied'])
                 self.assertEqual(denied['queries'], [])
+
+    def test_batch_refuses_existing_links_and_consumption_outside_cutoff(self):
+        self.db.executescript("""
+            INSERT INTO fixture_facture VALUES(5,'D5',3,1,1,'2026-01-01','2026-01-01',1,100,NULL);
+            DELETE FROM fixture_element_element;
+            DELETE FROM fixture_societe_remise_except;
+        """)
+        options = dict(mode='association_selection', deposit_ids=[4, 5])
+        self.assertEqual(self.run_worker(**options, type='commande')['targets'], {'commande_1': 'ORDER1'})
+        self.assertEqual(self.run_worker(**dict(options, deposit_ids=[3, 5]), type='commande')['error'], 'DepositControlSameCustomer')
+        self.db.executescript("""
+            INSERT INTO fixture_commande VALUES(2,'Later',1,'2027-01-01',NULL,NULL,1,1);
+            INSERT INTO fixture_element_element VALUES(2,5,'commande','facture');
+        """)
+        for existing in (
+            "INSERT INTO fixture_societe_remise_except VALUES(5, 10, 101, NULL, 0, 1)",
+            "INSERT INTO fixture_societe_remise_except VALUES(5, 10, NULL, 11, 0, 1)",
+        ):
+            self.assertEqual(self.run_worker(**options, type='commande')['error'], 'DepositControlAlreadyAssociated')
+            self.assertEqual(self.run_worker(**options, target='commande_1'),
+                             {'error': 'DepositControlAlreadyAssociated', 'transactions': ['begin', 'rollback']})
+            self.db.executescript('DELETE FROM fixture_element_element; DELETE FROM fixture_societe_remise_except; ' + existing)
+        self.assertEqual(self.run_worker(**options, type='commande')['error'], 'DepositControlAlreadyAssociated')
+
+    def test_native_page_number_is_one_based_and_preserves_filters(self):
+        page = dict(mode='page', page_path=str(self.page_module / 'customerdeposits.php'))
+        date = dict(date_cutoffday='1', date_cutoffmonth='12', date_cutoffyear='2026')
+        posted = self.run_worker(**page, method='POST', post=dict(date, pageplusone='3', search_ref='D1'))
+        linked = self.run_worker(**page, get=dict(date, page='2', search_ref='D1'))
+        self.assertEqual((posted['page'], posted['filter']), (linked['page'], linked['filter']))
+        self.assertEqual(posted['page'], 2)
 
     def test_entity_and_commercial_restrictions(self):
         self.assertEqual(list(self.run_worker(entity=2)['lines']), ['2'])
@@ -492,17 +526,22 @@ class DepositControlTest(unittest.TestCase):
 
     def test_menu_cycle_and_suppression(self):
         menu = [dict(url='/accountancy/index.php?leftmenu=accountancy_accountancy', level=0, enabled=1),
-                dict(url='/other/module.php', level=1, enabled=1),
+                dict(url='/accountancy/index.php?leftmenu=accountancy_accountancy_report', level=1, enabled=1),
+                dict(url='/compta/resultat/index.php?leftmenu=accountancy_accountancy_report', level=2, enabled=1),
                 dict(url='/asset/list.php', level=0, enabled=1)]
         data = self.run_worker(mode='hook', menu=menu)
         self.assertEqual(data['returns'], [1, 0, 0, 0])
         self.assertEqual(len(data['menu']), 5)
-        self.assertEqual(data['menu'][1], menu[1])
-        self.assertEqual(data['menu'][4], menu[2])
-        self.assertEqual([item['level'] for item in data['menu']], [0, 1, 1, 2, 0])
+        self.assertEqual(data['menu'][:3], menu[:3])
+        self.assertEqual(data['menu'][4], menu[3])
+        self.assertEqual([item['level'] for item in data['menu']], [0, 1, 2, 2, 0])
         for options in [dict(version='26.0.0-alpha'), dict(version='26.0.0'), dict(socid=1),
+                        dict(leftmenu='jpsun_unfinished_projects'), dict(leftmenu='accountancy_accountancy'),
                         dict(admin=1, denied=['accounting.comptarapport.lire'])]:
             self.assertEqual(self.run_worker(mode='hook', menu=menu, **options)['menu'], menu)
+        legacy = [dict(url=item['url'].replace('accountancy_accountancy_report', 'accountancy_report'),
+                       level=item['level'], enabled=item['enabled']) for item in menu]
+        self.assertEqual(self.run_worker(mode='hook', menu=legacy)['returns'][0], 1)
         native = menu + [dict(url='/accountancy/customerdeposits.php', level=2)]
         self.assertEqual(self.run_worker(mode='hook', menu=native)['menu'], native)
 
@@ -542,6 +581,10 @@ class DepositControlTest(unittest.TestCase):
         self.assertEqual(data['menu'][1], menu[1])
         for options in (dict(admin=1, denied=['compta.resultat.lire']), dict(version='26.0.0'), dict(socid=1)):
             self.assertEqual(self.run_worker(mode='hook', menu=menu, **simple, **options)['menu'], menu)
+        self.assertEqual(self.run_worker(mode='hook', menu=menu, leftmenu='jpsun_unfinished_projects', **simple)['menu'], menu)
+        for context in (dict(leftmenu='report'), dict(leftmenu='accountancy_report_customerdeposits'),
+                        dict(leftmenu='', script='/custom/jpsun/customerdeposits.php')):
+            self.assertEqual(self.run_worker(mode='hook', menu=menu, **simple, **context)['returns'][0], 1)
         native = menu + [dict(url='/compta/customerdeposits.php', level=1)]
         self.assertEqual(self.run_worker(mode='hook', menu=native, **simple)['menu'], native)
 
@@ -584,10 +627,10 @@ class DepositControlTest(unittest.TestCase):
         self.assertEqual(french['DepositControlCutoffDate'], 'Date d’arrêté')
         self.assertEqual(french['DepositControlApplications'], 'Factures consommatrices')
         self.assertEqual(french['DepositControlPageTotal'], 'Cette page, TTC : encaissements nets 60 ; utilisés 40 ; reliquats 20')
-        menu = [dict(url='/accountancy/index.php?leftmenu=accountancy_accountancy', level=0, enabled=1)]
+        menu = [dict(url='/accountancy/index.php?leftmenu=accountancy_accountancy_report', level=1, enabled=1)]
         output = self.run_worker(mode='hook', language='fr_FR', menu=menu)
         self.assertEqual([unescape(item['titre']) for item in output['menu'][1:]],
-                         ['Régularisations', 'Contrôle des acomptes clients'])
+                         ['Contrôle des acomptes clients'])
 
 
 if __name__ == '__main__':

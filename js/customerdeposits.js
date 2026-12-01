@@ -2,11 +2,6 @@
 	'use strict';
 
 	$(function () {
-		$('.jpsun-deposit-selection').on('change', function () {
-			if (this.checked) {
-				$(this.form).find('.jpsun-deposit-selection').not(this).prop('checked', false);
-			}
-		});
 		if (!$.fn.tooltip) {
 			return;
 		}

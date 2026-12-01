@@ -220,7 +220,7 @@ class ActionsJpsun extends jpsun\RetroCompatCommonHookActions
 	}
 
 	/**
-	 * Insert the requested pre-v26 deposit control below native Accounting.
+	 * Insert the pre-v26 deposit control under the active native Reports branch.
 	 *
 	 * @param array{mainmenu?:string,currentcontext?:string} $parameters Hook metadata
 	 * @param array<array<string,mixed>> $object Existing menu entries, including other modules
@@ -242,14 +242,28 @@ class ActionsJpsun extends jpsun\RetroCompatCommonHookActions
 		if (!($doubleaccounting || $simpleaccounting)) {
 			return 0;
 		}
+		$leftmenu = $simpleaccounting ? 'accountancy_report_customerdeposits' : 'accountancy_accountancy_report_customerdeposits';
+		$activeleftmenu = GETPOST('leftmenu', 'aZ09');
+		if ($activeleftmenu === '') {
+			$activeleftmenu = (string) ($_SESSION['leftmenu'] ?? '');
+		}
+		$reportmenus = $simpleaccounting ? array('report', 'accountancy_report') : array('accountancy_report', 'accountancy_accountancy_report');
+		if (!in_array($activeleftmenu, $reportmenus, true) && $activeleftmenu !== $leftmenu
+			&& substr((string) ($_SERVER['PHP_SELF'] ?? ''), -strlen('/jpsun/customerdeposits.php')) !== '/jpsun/customerdeposits.php') {
+			return 0;
+		}
+
 		$parent = null;
+		$parentlevel = $simpleaccounting ? 0 : 1;
 		foreach ($object as $index => $item) {
-			if (strpos($item['url'] ?? '', '/customerdeposits.php') !== false) {
+			$itemurl = (string) ($item['url'] ?? '');
+			if (strpos($itemurl, '/customerdeposits.php') !== false) {
 				// Keep native or previously inserted entries on patched pre-v26 instances.
 				return 0;
 			}
-			if (strpos($item['url'] ?? '', $simpleaccounting ? '/compta/resultat/index.php' : '/accountancy/index.php') === 0
-				&& (int) ($item['level'] ?? -1) === 0 && !empty($item['enabled'])) {
+			if ((int) ($item['level'] ?? -1) === $parentlevel && !empty($item['enabled'])
+				&& ($simpleaccounting ? strpos($itemurl, '/compta/resultat/index.php') === 0
+					: preg_match('~^/accountancy/index\.php\?.*\bleftmenu=accountancy_(?:accountancy_)?report(?:&|$)~', $itemurl))) {
 				$parent = $index;
 			}
 		}
@@ -259,14 +273,10 @@ class ActionsJpsun extends jpsun\RetroCompatCommonHookActions
 		$langs->load('jpsun@jpsun');
 		require_once DOL_DOCUMENT_ROOT.'/core/class/menu.class.php';
 		$menu = new Menu();
-		$leftmenu = $simpleaccounting ? 'accountancy_report_customerdeposits' : 'accountancy_accountancy_customerdeposits';
 		$url = '/jpsun/customerdeposits.php?mainmenu=accountancy&leftmenu='.$leftmenu;
-		if (!$simpleaccounting) {
-			$menu->add($url, $langs->trans('MenuAccountancyAdjustments'), 1, 1, '', 'accountancy', $leftmenu);
-		}
-		$menu->add($url, $langs->trans('CustomerDepositControl'), $simpleaccounting ? 1 : 2, 1, '', 'accountancy', $leftmenu);
+		$menu->add($url, $langs->trans('CustomerDepositControl'), $parentlevel + 1, 1, '', 'accountancy', $leftmenu);
 		$position = $parent + 1;
-		while (isset($object[$position]) && (int) ($object[$position]['level'] ?? 0) > 0) {
+		while (isset($object[$position]) && (int) ($object[$position]['level'] ?? 0) > $parentlevel) {
 			$position++;
 		}
 		$this->results = array_merge(array_slice($object, 0, $position), $menu->liste, array_slice($object, $position));

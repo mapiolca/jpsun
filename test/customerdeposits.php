@@ -63,6 +63,10 @@ class DepositFixtureDatabase
 	public $queries = array();
 	public $error = '';
 	public $stopAtQuery = false;
+	public $transactions = array();
+	public function begin() { $this->transactions[] = 'begin'; return 1; }
+	public function rollback() { $this->transactions[] = 'rollback'; return 1; }
+	public function num_rows($result) { return count($result->rows); }
 	public function prefix() { return MAIN_DB_PREFIX; }
 	public function escape($value) { return str_replace("'", "''", $value); }
 	public function sanitize($value) {
@@ -125,6 +129,16 @@ if ($mode === 'page') {
 	} finally {
 		ob_end_clean();
 	}
+} elseif ($mode === 'association_selection') {
+	require_once __DIR__.'/../class/jpsuncustomerdepositassociation.class.php';
+	$association = new JpsunCustomerDepositAssociation($db);
+	$cutoff = strtotime('2026-12-01');
+	if (isset($input['target'])) {
+		$output = array('error' => $association->associate($user, $input['deposit_ids'], $input['target'], $cutoff),
+			'transactions' => $db->transactions);
+	} else {
+		$output = $association->getSelection($user, $input['deposit_ids'], $input['type'], $cutoff);
+	}
 } elseif ($mode === 'association_targets') {
 	require_once __DIR__.'/../class/jpsuncustomerdepositassociation.class.php';
 	$cutoff = strtotime('2026-12-01');
@@ -146,6 +160,10 @@ if ($mode === 'page') {
 	$module = new modJpsun($db);
 	$output = array('picto' => $module->picto, 'hooks' => $module->module_parts['hooks'], 'id' => $module->numero);
 } elseif ($mode === 'hook') {
+	$_SERVER['REQUEST_METHOD'] = 'GET';
+	$_SERVER['PHP_SELF'] = $input['script'] ?? '/accountancy/index.php';
+	$_GET = array('leftmenu' => $input['leftmenu'] ?? 'accountancy_report');
+	$_SESSION = array();
 	$hookmanager->initHooks(array('toprightmenu', 'leftblock'));
 	$menu = $input['menu'];
 	$action = '';

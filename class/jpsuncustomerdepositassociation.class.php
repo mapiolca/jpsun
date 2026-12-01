@@ -54,19 +54,82 @@ class JpsunCustomerDepositAssociation
 	}
 
 	/**
-	 * @param User   $user      Actor
-	 * @param int    $depositid Source deposit
-	 * @param string $target    Selected target
-	 * @param int    $cutoff    Report cutoff
-	 * @return string Empty on success, otherwise a translation key
+	 * @param User $user Actor
+	 * @param list<int> $depositids Selected deposits
+	 * @param string $type Native target table name
+	 * @param int $cutoff Report cutoff
+	 * @return array{lines:array<int,stdClass>,targets:array<string,string>,error:string}
 	 */
-	public function associate($user, $depositid, $target, $cutoff)
+	public function getSelection($user, $depositids, $type, $cutoff)
 	{
 		global $conf;
 
-		if (!$user->hasRight('facture', 'lire') || !$user->hasRight('facture', 'creer')
+		$selection = array('lines' => array(), 'targets' => array(), 'error' => 'DepositControlInvalidAssociation');
+		if (!$depositids || !in_array($type, array('facture', 'commande'), true)
+			|| !$user->hasRight('facture', 'lire') || !$user->hasRight('facture', 'creer')
+			|| ($type === 'commande' && (!isModEnabled('order') || !$user->hasRight('commande', 'lire') || !$user->hasRight('commande', 'creer')))) {
+			return $selection;
+		}
+
+		$report = new JpsunCustomerDepositReport($this->db);
+		foreach ($depositids as $depositid) {
+			if ($report->fetchAll($user, $cutoff, array('deposit_id' => $depositid), 1) <= 0) {
+				return $selection;
+			}
+			$selection['lines'][$depositid] = $report->lines[$depositid];
+		}
+
+		$ids = $this->db->sanitize(implode(',', $depositids));
+		$entity = (int) $conf->entity;
+		// Check all existing native relationships, including those outside the report cutoff.
+		$sql = "SELECT 1 FROM ".$this->db->prefix()."element_element";
+		$sql .= " WHERE (targettype = 'facture' AND fk_target IN (".$ids.") AND sourcetype IN ('commande', 'facture'))";
+		$sql .= " OR (sourcetype = 'facture' AND fk_source IN (".$ids.") AND targettype IN ('commande', 'facture'))";
+		$sql .= " UNION ALL SELECT 1 FROM ".$this->db->prefix()."societe_remise_except";
+		$sql .= " WHERE entity = ".$entity." AND discount_type = 0 AND fk_facture_source IN (".$ids.")";
+		$sql .= " AND (fk_facture > 0 OR fk_facture_line > 0)";
+		$resql = $this->db->query($sql.$this->db->plimit(1));
+		if (!$resql) {
+			$selection['error'] = 'Error';
+			return $selection;
+		}
+		$alreadyassociated = $this->db->fetch_object($resql);
+		$this->db->free($resql);
+		if ($alreadyassociated) {
+			$selection['error'] = 'DepositControlAlreadyAssociated';
+			return $selection;
+		}
+
+		$first = reset($selection['lines']);
+		foreach ($selection['lines'] as $line) {
+			if ((int) $line->fk_soc !== (int) $first->fk_soc) {
+				$selection['error'] = 'DepositControlSameCustomer';
+				return $selection;
+			}
+			if ($type === 'facture' && $line->calculation['status'] !== 'DepositControlOutstanding') {
+				$selection['error'] = 'DepositControlUnavailableCredit';
+				return $selection;
+			}
+		}
+		$selection['targets'] = $this->getTargets($user, $first, $cutoff)[$type] ?? array();
+		$selection['error'] = $selection['targets'] ? '' : 'DepositControlNoAssociationTarget';
+		return $selection;
+	}
+
+	/**
+	 * @param User $user Actor
+	 * @param list<int> $depositids Source deposits
+	 * @param string $target Selected target
+	 * @param int $cutoff Report cutoff
+	 * @return string Empty on success, otherwise a translation key
+	 */
+	public function associate($user, $depositids, $target, $cutoff)
+	{
+		global $conf;
+
+		if (!$depositids || min($depositids) <= 0 || !$user->hasRight('facture', 'lire') || !$user->hasRight('facture', 'creer')
 			|| !preg_match('/^(commande|facture)_([1-9][0-9]*)$/D', $target, $parts)) {
-			return 'NotEnoughPermissions';
+			return 'DepositControlInvalidAssociation';
 		}
 		$type = $parts[1];
 		$targetid = (int) $parts[2];
@@ -77,42 +140,42 @@ class JpsunCustomerDepositAssociation
 		if (!$this->db->begin()) {
 			return 'Error';
 		}
-		// Serialize changes to the chosen documents, and recheck access and state under the locks.
-		$sql = 'SELECT rowid FROM '.$this->db->prefix().'facture WHERE rowid = '.$depositid.' AND entity = '.$entity.' FOR UPDATE';
+		// Lock the sources in a stable order before checking their associations.
+		$ids = $this->db->sanitize(implode(',', $depositids));
+		$sql = 'SELECT rowid FROM '.$this->db->prefix().'facture WHERE rowid IN ('.$ids.') AND entity = '.$entity.' ORDER BY rowid FOR UPDATE';
 		$source = $this->db->query($sql);
 		$sql = 'SELECT rowid FROM '.$this->db->prefix().$type.' WHERE rowid = '.$targetid.' AND entity = '.$entity.' FOR UPDATE';
 		$destination = $this->db->query($sql);
-		$locked = $source && $destination && $this->db->fetch_object($source) && $this->db->fetch_object($destination);
+		$locked = $source && $destination && $this->db->num_rows($source) === count($depositids) && $this->db->fetch_object($destination);
 		if ($source) {
 			$this->db->free($source);
 		}
 		if ($destination) {
 			$this->db->free($destination);
 		}
-		$report = new JpsunCustomerDepositReport($this->db);
-		if (!$locked || $report->fetchAll($user, $cutoff, array('deposit_id' => $depositid), 1) <= 0
-			|| !isset($this->getTargets($user, $report->lines[$depositid], $cutoff)[$type][$target])) {
+		if (!$locked) {
 			$this->db->rollback();
 			return 'DepositControlInvalidAssociation';
 		}
-		$line = $report->lines[$depositid];
-		$deposit = new Facture($this->db);
-		$result = $deposit->fetch($depositid);
-		if ($result > 0 && $type === 'commande') {
-			$result = $deposit->fetchObjectLinked(null, 'commande', $depositid, 'facture', 'AND', 0, 'sourcetype', 0);
-			if ($result >= 0 && !in_array($targetid, array_map('intval', $deposit->linkedObjectsIds['commande'] ?? array()), true)) {
-				$result = $deposit->add_object_linked('commande', $targetid, $user) > 0 ? 1 : -1;
-			}
-		} elseif ($result > 0) {
-			$result = $this->applyAvailableCredit($deposit, $targetid, $entity, $line, $user);
-			if ($result === 0) {
-				$this->db->rollback();
-				return 'DepositControlUnavailableCredit';
-			}
-		} else {
-			$result = -1;
+		$selection = $this->getSelection($user, $depositids, $type, $cutoff);
+		if ($selection['error'] || !isset($selection['targets'][$target])) {
+			$this->db->rollback();
+			return $selection['error'] ?: 'DepositControlInvalidAssociation';
 		}
-		if ($result < 0 || !$this->db->commit()) {
+		foreach ($selection['lines'] as $depositid => $line) {
+			$deposit = new Facture($this->db);
+			if ($deposit->fetch($depositid) <= 0) {
+				$this->db->rollback();
+				return 'Error';
+			}
+			$result = $type === 'commande' ? $deposit->add_object_linked('commande', $targetid, $user)
+				: $this->applyAvailableCredit($deposit, $targetid, $entity, $line, $user);
+			if ($result <= 0) {
+				$this->db->rollback();
+				return $type === 'facture' && $result === 0 ? 'DepositControlUnavailableCredit' : 'Error';
+			}
+		}
+		if (!$this->db->commit()) {
 			$this->db->rollback();
 			return 'Error';
 		}
