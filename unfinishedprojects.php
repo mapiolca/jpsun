@@ -262,7 +262,7 @@ foreach ($arrayfields as $key => $field) {
 	} elseif ($key === 'thirdparty_name') {
 		print '<input class="flat maxwidth150" type="text" name="search_thirdparty" value="'.dol_escape_htmltag($searchThirdparty).'">';
 	} elseif ($key === 'project_status') {
-		$formproject->selectProjectsStatus($searchStatuses, 1, 'search_project_status');
+		$formproject->selectProjectsStatus(implode(',', $searchStatuses), 1, 'search_project_status');
 	}
 	print '</td>';
 }
