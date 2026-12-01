@@ -184,11 +184,12 @@ class DepositControlTest(unittest.TestCase):
                 (4, 'Later', 1, '2027-01-01', NULL, NULL, 1, 1);
         """)
         options = dict(mode='association_targets', deposit_id=1)
-        self.assertEqual(self.run_worker(**options), {'commande': {'commande_1': 'ORDER1'}, 'facture': {'facture_20': 'Draft'}})
-        self.assertEqual(self.run_worker(**options, denied=['commande.creer']), {'facture': {'facture_20': 'Draft'}})
+        history = {'facturehistory_10': 'INV1', 'facturehistory_11': 'INV2', 'facturehistory_20': 'Draft'}
+        self.assertEqual(self.run_worker(**options), {'commande': {'commande_1': 'ORDER1'}, 'facture': {'facture_20': 'Draft'}, 'facturehistory': history})
+        self.assertEqual(self.run_worker(**options, denied=['commande.creer']), {'facture': {'facture_20': 'Draft'}, 'facturehistory': history})
         self.assertEqual(self.run_worker(**options, denied=['facture.creer']), [])
         self.assertEqual(self.run_worker(**options, entity=2), [])
-        self.assertEqual(self.run_worker(mode='association_targets', deposit_id=4), {'commande': {'commande_1': 'ORDER1'}})
+        self.assertEqual(self.run_worker(mode='association_targets', deposit_id=4), {'commande': {'commande_1': 'ORDER1'}, 'facturehistory': history})
 
     def test_association_actions_refuse_get_and_read_only_actors(self):
         page = dict(mode='page', page_path=str(self.page_module / 'customerdeposits.php'))
@@ -221,7 +222,9 @@ class DepositControlTest(unittest.TestCase):
         self.assertEqual(self.run_worker(**options, target='commande_1'),
                          {'error': 'DepositControlAlreadyLinkedOrder', 'transactions': ['begin', 'rollback']})
         invoice_options = dict(options, deposit_ids=[5])
-        self.assertEqual(self.run_worker(**invoice_options, type='facture')['targets'], {'facture_20': 'Draft'})
+        targets = self.run_worker(**invoice_options, type='facture')['targets']
+        self.assertIn('facture_20', targets)
+        self.assertIn('facturehistory_10', targets)
         for existing in (
             "INSERT INTO fixture_societe_remise_except VALUES(5, 10, 101, NULL, 0, 1)",
             "INSERT INTO fixture_societe_remise_except VALUES(5, 10, NULL, 11, 0, 1)",
@@ -231,6 +234,30 @@ class DepositControlTest(unittest.TestCase):
             self.assertEqual(self.run_worker(**invoice_options, target='facture_20'),
                              {'error': 'DepositControlAlreadyConsumed', 'transactions': ['begin', 'rollback']})
             self.assertEqual(self.run_worker(**options, type='commande')['error'], 'DepositControlAlreadyConsumed')
+
+    def test_historical_match_without_eligible_draft_is_visible_without_changing_totals(self):
+        options = dict(mode='association_selection', deposit_ids=[4], type='facture')
+        self.db.execute('UPDATE fixture_facture SET fk_statut=2 WHERE rowid=11')
+        selection = self.run_worker(**options)
+        self.assertEqual(selection['error'], '')
+        self.assertEqual(selection['targets'], {'facturehistory_10': 'INV1', 'facturehistory_11': 'INV2'})
+        self.db.execute("INSERT INTO fixture_element_element VALUES(11,4,'facture','facture')")
+        report = self.run_worker(filter={'applications': 'INV2'})
+        row = report['lines']['4']
+        self.assertEqual(row['applied'], 0)
+        self.assertEqual(row['calculation']['status'], 'DepositControlUnpaid')
+        self.assertEqual(len(row['applications']), 1)
+        self.assertEqual(row['applications'][0]['historical'], 1)
+        self.assertIsNone(row['applications'][0]['amount'])
+        self.assertFalse(row['applications'][0]['at_cutoff'])
+        self.assertEqual(self.run_worker(**options)['error'], 'DepositControlAlreadyLinkedInvoice')
+        page = dict(mode='page', page_path=str(self.page_module / 'ajax/customerdeposits.php'))
+        get = dict(deposit_tooltip='application', deposit_id='4', invoice_id='11', cutoff='1796083200')
+        tooltip = self.run_worker(**page, get=get)
+        self.assertIn('A historical match', tooltip['html'])
+        self.assertNotIn('Applied amount', tooltip['html'])
+        self.db.execute('UPDATE fixture_facture SET entity=2 WHERE rowid=11')
+        self.assertEqual(self.run_worker(**page, get=get)['status'], 404)
 
     def test_native_page_number_is_one_based_and_preserves_filters(self):
         page = dict(mode='page', page_path=str(self.page_module / 'customerdeposits.php'))
@@ -632,7 +659,7 @@ class DepositControlTest(unittest.TestCase):
         self.assertEqual(french['CustomerDepositControl'], 'Contrôle des acomptes clients')
         self.assertEqual(french['MenuAccountancyAdjustments'], 'Régularisations')
         self.assertEqual(french['DepositControlCutoffDate'], 'Date d’arrêté')
-        self.assertEqual(french['DepositControlApplications'], 'Factures consommatrices')
+        self.assertEqual(french['DepositControlApplications'], 'Factures consommatrices et rapprochées')
         self.assertEqual(french['DepositControlPageTotal'], 'Cette page, TTC : encaissements nets 60 ; utilisés 40 ; reliquats 20')
         menu = [dict(url='/accountancy/index.php?leftmenu=accountancy_accountancy_report', level=1, enabled=1)]
         output = self.run_worker(mode='hook', language='fr_FR', menu=menu)

@@ -4,7 +4,7 @@
 require_once __DIR__.'/jpsuncustomerdepositreport.class.php';
 
 /**
- * Associate a deposit through Dolibarr's order links or existing converted deposit credits.
+ * Associate deposits through native links or apply existing converted deposit credits.
  */
 class JpsunCustomerDepositAssociation
 {
@@ -35,18 +35,21 @@ class JpsunCustomerDepositAssociation
 		if (isModEnabled('order') && $user->hasRight('commande', 'lire') && $user->hasRight('commande', 'creer')) {
 			$conditions['commande'] = " AND date_commande <= '".$this->db->escape($this->db->idate(dol_get_last_hour($cutoff)))."'";
 		}
-		if ($line->calculation['status'] === 'DepositControlOutstanding') {
-			$conditions['facture'] = ' AND fk_statut = '.Facture::STATUS_DRAFT.' AND type IN ('.Facture::TYPE_STANDARD.','.Facture::TYPE_REPLACEMENT.','.Facture::TYPE_SITUATION.')';
-		}
+		$conditions['facture'] = ' AND type IN ('.JpsunCustomerDepositReport::CONSUMING_INVOICE_TYPES.')';
 		foreach ($conditions as $table => $condition) {
-			$resql = $this->db->query('SELECT rowid, ref FROM '.$this->db->prefix().$table
+			$resql = $this->db->query('SELECT rowid, ref, fk_statut FROM '.$this->db->prefix().$table
 				.' WHERE entity = '.((int) $conf->entity).' AND fk_soc = '.((int) $line->fk_soc).$condition
 				.$this->db->order('ref', 'ASC'));
 			if (!$resql) {
 				continue;
 			}
 			while (is_object($target = $this->db->fetch_object($resql))) {
-				$targets[$table][$table.'_'.(int) $target->rowid] = $target->ref;
+				if ($table === 'commande' || ($line->calculation['status'] === 'DepositControlOutstanding' && (int) $target->fk_statut === Facture::STATUS_DRAFT)) {
+					$targets[$table][$table.'_'.(int) $target->rowid] = $target->ref;
+				}
+				if ($table === 'facture') {
+					$targets['facturehistory']['facturehistory_'.(int) $target->rowid] = $target->ref;
+				}
 			}
 			$this->db->free($resql);
 		}
@@ -113,19 +116,38 @@ class JpsunCustomerDepositAssociation
 				return $selection;
 			}
 		}
+		if ($type === 'facture') {
+			$sql = "SELECT 1 FROM ".$this->db->prefix()."element_element AS ee";
+			$sql .= ' INNER JOIN '.$this->db->prefix().'facture AS source ON source.rowid = ee.fk_target';
+			$sql .= JpsunCustomerDepositReport::historicalInvoiceJoin($this->db->prefix());
+			$sql .= " WHERE ee.fk_target IN (".$ids.") AND source.entity = ".$entity;
+			$resql = $this->db->query($sql.$this->db->plimit(1));
+			if (!$resql) {
+				$selection['error'] = 'Error';
+				return $selection;
+			}
+			$alreadyassociated = $this->db->fetch_object($resql);
+			$this->db->free($resql);
+			if ($alreadyassociated) {
+				$selection['error'] = 'DepositControlAlreadyLinkedInvoice';
+				return $selection;
+			}
+		}
 
 		$first = reset($selection['lines']);
+		$canapply = true;
 		foreach ($selection['lines'] as $line) {
 			if ((int) $line->fk_soc !== (int) $first->fk_soc) {
 				$selection['error'] = 'DepositControlSameCustomer';
 				return $selection;
 			}
-			if ($type === 'facture' && $line->calculation['status'] !== 'DepositControlOutstanding') {
-				$selection['error'] = 'DepositControlUnavailableCredit';
-				return $selection;
-			}
+			$canapply = $canapply && $line->calculation['status'] === 'DepositControlOutstanding';
 		}
-		$selection['targets'] = $this->getTargets($user, $first, $cutoff)[$type] ?? array();
+		$targets = $this->getTargets($user, $first, $cutoff);
+		$selection['targets'] = $targets[$type] ?? array();
+		if ($type === 'facture') {
+			$selection['targets'] = ($canapply ? $selection['targets'] : array()) + ($targets['facturehistory'] ?? array());
+		}
 		$selection['error'] = $selection['targets'] ? '' : 'DepositControlNoAssociationTarget';
 		return $selection;
 	}
@@ -142,10 +164,11 @@ class JpsunCustomerDepositAssociation
 		global $conf;
 
 		if (!$depositids || min($depositids) <= 0 || !$user->hasRight('facture', 'lire') || !$user->hasRight('facture', 'creer')
-			|| !preg_match('/^(commande|facture)_([1-9][0-9]*)$/D', $target, $parts)) {
+			|| !preg_match('/^(commande|facture|facturehistory)_([1-9][0-9]*)$/D', $target, $parts)) {
 			return 'DepositControlInvalidAssociation';
 		}
-		$type = $parts[1];
+		$historical = $parts[1] === 'facturehistory';
+		$type = $historical ? 'facture' : $parts[1];
 		$targetid = (int) $parts[2];
 		if ($type === 'commande' && (!isModEnabled('order') || !$user->hasRight('commande', 'lire') || !$user->hasRight('commande', 'creer'))) {
 			return 'NotEnoughPermissions';
@@ -182,11 +205,11 @@ class JpsunCustomerDepositAssociation
 				$this->db->rollback();
 				return 'Error';
 			}
-			$result = $type === 'commande' ? $deposit->add_object_linked('commande', $targetid, $user)
+			$result = ($type === 'commande' || $historical) ? $deposit->add_object_linked($type, $targetid, $user)
 				: $this->applyAvailableCredit($deposit, $targetid, $entity, $line, $user);
 			if ($result <= 0) {
 				$this->db->rollback();
-				return $type === 'facture' && $result === 0 ? 'DepositControlUnavailableCredit' : 'Error';
+				return $type === 'facture' && !$historical && $result === 0 ? 'DepositControlUnavailableCredit' : 'Error';
 			}
 		}
 		if (!$this->db->commit()) {

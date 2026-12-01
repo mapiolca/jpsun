@@ -200,7 +200,8 @@ if ($preparingassociation || ($confirmingassociation && GETPOST('confirm', 'aZ')
 		$selecteddeposits = array();
 	} elseif (!$selecteddeposits || min($selecteddeposits) <= 0) {
 		$error = 'DepositControlSelectDeposits';
-	} elseif ($confirmingassociation && strpos($associationtarget, $associationtype.'_') !== 0) {
+	} elseif ($confirmingassociation && strpos($associationtarget, $associationtype.'_') !== 0
+		&& !($associationtype === 'facture' && strpos($associationtarget, 'facturehistory_') === 0)) {
 		$error = 'DepositControlInvalidAssociation';
 	} elseif ($confirmingassociation) {
 		$error = $association->associate($user, $selecteddeposits, $associationtarget, $date_cutoff);
@@ -241,15 +242,23 @@ llxHeader('', $title, '', '', 0, 0, '', '', '', 'mod-accountancy page-customerde
 if ($associationselection['targets']) {
 	$targetlabel = $langs->trans($associationtype === 'commande' ? 'Order' : 'DepositControlConsumingInvoice');
 	$modaltitle = $langs->transnoentities($associationtype === 'commande' ? 'DepositControlAssociateOrder' : 'DepositControlAssociateInvoice');
+	$targetoptions = $associationselection['targets'];
+	$selectiontext = dol_escape_htmltag(implode(', ', array_column($associationselection['lines'], 'ref')));
+	if ($associationtype === 'facture') {
+		foreach ($targetoptions as $key => $ref) {
+			$label = strpos($key, 'facturehistory_') === 0 ? 'DepositControlHistoricalMatch' : 'DepositControlApplyCredit';
+			$targetoptions[$key] = $ref.' — '.$langs->transnoentities($label);
+		}
+		$selectiontext .= '<div class="opacitymedium">'.$langs->trans('DepositControlHistoricalHelp').'</div>';
+	}
 	$formquestion = array(
-		'text' => dol_escape_htmltag(implode(', ', array_column($associationselection['lines'], 'ref'))),
+		'text' => $selectiontext,
 		array('type' => 'hidden', 'name' => 'association_deposits', 'value' => implode(',', $selecteddeposits)),
 		array('type' => 'hidden', 'name' => 'association_type', 'value' => $associationtype),
-		array('type' => 'select', 'name' => 'association_target', 'label' => $targetlabel, 'values' => $associationselection['targets'],
+		array('type' => 'select', 'name' => 'association_target', 'label' => $targetlabel, 'values' => $targetoptions,
 			'default' => $associationtarget, 'morecss' => 'minwidth200 maxwidth300'),
 	);
 	print $form->formconfirm($confirmurl, $modaltitle, '', 'confirm_deposit_association', $formquestion, 'yes', 1, 0, 500, 0, 'Confirm', 'Cancel');
-	print ajax_combobox('association_target');
 }
 
 $massactions = array();

@@ -60,8 +60,12 @@ if ($tooltip === 'application') {
 			foreach ($report->lines[$depositid]->applications as $application) {
 				if ((int) $application->rowid === $invoiceid) {
 					print '<div>'.$langs->trans('DateInvoice').' '.dol_print_date($application->datef, 'day', 'tzserver').'</div>';
-					print '<div>'.$langs->trans('DepositControlApplicationAmount').' '.price($application->amount).'</div>';
-					print '<div>'.$langs->trans($application->at_cutoff ? 'DepositControlAppliedAtCutoff' : 'DepositControlNotAppliedAtCutoff').'</div>';
+					if ((int) $application->historical) {
+						print '<div>'.$langs->trans('DepositControlHistoricalHelp').'</div>';
+					} else {
+						print '<div>'.$langs->trans('DepositControlApplicationAmount').' '.price($application->amount).'</div>';
+						print '<div>'.$langs->trans($application->at_cutoff ? 'DepositControlAppliedAtCutoff' : 'DepositControlNotAppliedAtCutoff').'</div>';
+					}
 					return;
 				}
 			}

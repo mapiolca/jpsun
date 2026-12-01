@@ -23,6 +23,7 @@ require_once __DIR__.'/jpsuncustomerdepositcompatibility.class.php';
  */
 class JpsunCustomerDepositReport
 {
+	public const CONSUMING_INVOICE_TYPES = Facture::TYPE_STANDARD.','.Facture::TYPE_REPLACEMENT.','.Facture::TYPE_SITUATION;
 	public const CONTROL_STATUSES = array('DepositControlUnpaid', 'DepositControlOutstanding', 'DepositControlCleared', 'DepositControlInconsistent');
 
 	/** @var DoliDB Database handler */
@@ -261,12 +262,16 @@ class JpsunCustomerDepositReport
 			}
 		}
 		if (isset($filter['applications']) && $filter['applications'] !== '') {
-			$sqlfrom .= ' AND EXISTS (SELECT 1 FROM '.$this->db->prefix().'societe_remise_except AS re';
+			$sqlfrom .= ' AND (EXISTS (SELECT 1 FROM '.$this->db->prefix().'societe_remise_except AS re';
 			$sqlfrom .= ' LEFT JOIN '.$this->db->prefix().'facturedet AS usedline ON usedline.rowid = re.fk_facture_line';
 			$sqlfrom .= ' INNER JOIN '.$this->db->prefix().'facture AS target ON target.rowid = COALESCE(usedline.fk_facture, re.fk_facture)';
 			$sqlfrom .= ' WHERE re.fk_facture_source = f.rowid AND re.discount_type = 0';
 			$sqlfrom .= ' AND re.entity = f.entity AND target.entity = f.entity AND target.fk_soc = f.fk_soc';
 			$sqlfrom .= natural_search('target.ref', $filter['applications']).')';
+			$sqlfrom .= ' OR EXISTS (SELECT 1 FROM '.$this->db->prefix().'element_element AS ee';
+			$sqlfrom .= ' INNER JOIN '.$this->db->prefix().'facture AS source ON source.rowid = ee.fk_target';
+			$sqlfrom .= self::historicalInvoiceJoin($this->db->prefix());
+			$sqlfrom .= ' WHERE ee.fk_target = f.rowid'.natural_search('target.ref', $filter['applications']).'))';
 		}
 		if (isset($filter['orders']) && $filter['orders'] !== '') {
 			$sqlfrom .= ' AND EXISTS (SELECT 1 FROM '.$this->db->prefix().'element_element AS ee';
@@ -347,7 +352,7 @@ class JpsunCustomerDepositReport
 	}
 
 	/**
-	 * Batch-load applications (including later/draft ones) and directly linked orders.
+	 * Batch-load applications, historical invoice links and directly linked orders.
 	 * Current links are evidence, not an immutable history of deletions or status changes.
 	 *
 	 * @param int $date_cutoff Cutoff timestamp
@@ -357,7 +362,7 @@ class JpsunCustomerDepositReport
 	private function fetchEvidence($date_cutoff, $withorders)
 	{
 		$ids = implode(',', array_keys($this->lines));
-		$sql = 'SELECT re.fk_facture_source, target.rowid, target.ref, target.type, target.datef, target.date_valid, target.fk_statut, SUM(re.amount_ttc) AS amount';
+		$sql = 'SELECT re.fk_facture_source, target.rowid AS rowid, target.ref, target.type, target.datef AS datef, target.date_valid, target.fk_statut, SUM(re.amount_ttc) AS amount, 0 AS historical';
 		$sql .= ' FROM '.$this->db->prefix().'societe_remise_except AS re';
 		$sql .= ' LEFT JOIN '.$this->db->prefix().'facturedet AS usedline ON usedline.rowid = re.fk_facture_line';
 		$sql .= ' INNER JOIN '.$this->db->prefix().'facture AS target ON target.rowid = COALESCE(usedline.fk_facture, re.fk_facture)';
@@ -365,16 +370,28 @@ class JpsunCustomerDepositReport
 		$sql .= ' WHERE re.fk_facture_source IN ('.$this->db->sanitize($ids).') AND re.discount_type = 0';
 		$sql .= ' AND re.entity = source.entity AND target.entity = source.entity AND target.fk_soc = source.fk_soc';
 		$sql .= ' GROUP BY re.fk_facture_source, target.rowid, target.ref, target.type, target.datef, target.date_valid, target.fk_statut';
-		$sql .= $this->db->order('target.datef, target.rowid', 'ASC');
+		$sql .= ' UNION ALL SELECT DISTINCT ee.fk_target, target.rowid, target.ref, target.type, target.datef, target.date_valid, target.fk_statut, NULL, 1';
+		$sql .= ' FROM '.$this->db->prefix().'element_element AS ee';
+		$sql .= ' INNER JOIN '.$this->db->prefix().'facture AS source ON source.rowid = ee.fk_target';
+		$sql .= self::historicalInvoiceJoin($this->db->prefix());
+		$sql .= ' WHERE ee.fk_target IN ('.$this->db->sanitize($ids).')';
+		$sql = 'SELECT evidence.* FROM ('.$sql.') AS evidence ORDER BY evidence.datef ASC, evidence.rowid ASC, evidence.historical ASC';
 		$resql = $this->db->query($sql);
 		if (!$resql) {
 			$this->error = $this->db->lasterror();
 			return -1;
 		}
+		$linkedapplications = array();
 		while (is_object($application = $this->db->fetch_object($resql))) {
+			$depositid = (int) $application->fk_facture_source;
+			$invoiceid = (int) $application->rowid;
+			if (isset($linkedapplications[$depositid][$invoiceid])) {
+				continue;
+			}
+			$linkedapplications[$depositid][$invoiceid] = true;
 			$application->datef = $this->db->jdate($application->datef);
 			$validation = $this->db->jdate($application->date_valid);
-			$application->at_cutoff = in_array((int) $application->fk_statut, array(Facture::STATUS_VALIDATED, Facture::STATUS_CLOSED), true)
+			$application->at_cutoff = !(int) $application->historical && in_array((int) $application->fk_statut, array(Facture::STATUS_VALIDATED, Facture::STATUS_CLOSED), true)
 				&& $application->datef && $application->datef <= dol_get_last_hour($date_cutoff)
 				&& (!$validation || $validation <= dol_get_last_hour($date_cutoff));
 			if (isset($this->lines[(int) $application->fk_facture_source])) {
@@ -405,5 +422,19 @@ class JpsunCustomerDepositReport
 		}
 		$this->db->free($resql);
 		return 1;
+	}
+
+	/**
+	 * Native link with the consuming invoice as link origin and the deposit as link target.
+	 *
+	 * @param string $prefix Database prefix
+	 * @return string SQL join using the existing ee and source aliases
+	 */
+	public static function historicalInvoiceJoin($prefix)
+	{
+		return ' INNER JOIN '.$prefix.'facture AS target ON target.rowid = ee.fk_source'
+			." AND ee.sourcetype = 'facture' AND ee.targettype = 'facture'"
+			.' AND target.entity = source.entity AND target.fk_soc = source.fk_soc'
+			.' AND target.type IN ('.self::CONSUMING_INVOICE_TYPES.')';
 	}
 }
