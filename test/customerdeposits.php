@@ -64,7 +64,9 @@ class DepositFixtureDatabase
 	public $error = '';
 	public $stopAtQuery = false;
 	public $transactions = array();
+	public $allowLegacyRepair = false;
 	public function begin() { $this->transactions[] = 'begin'; return 1; }
+	public function commit() { $this->transactions[] = 'commit'; return 1; }
 	public function rollback() { $this->transactions[] = 'rollback'; return 1; }
 	public function num_rows($result) { return count($result->rows); }
 	public function prefix() { return MAIN_DB_PREFIX; }
@@ -78,7 +80,10 @@ class DepositFixtureDatabase
 	public function order($field, $direction) { return ' ORDER BY '.$field.' '.$direction; }
 	public function plimit($limit, $offset = 0) { return ' LIMIT '.((int) $limit).' OFFSET '.((int) $offset); }
 	public function query($sql) {
-		if (strpos($sql, 'SELECT ') !== 0) { throw new RuntimeException('Unexpected write'); }
+		if (strpos($sql, 'SELECT ') !== 0 && !($this->allowLegacyRepair
+			&& preg_match('/^UPDATE fixture_societe_remise_except SET fk_facture_source = [0-9]+ WHERE rowid = [0-9]+$/D', $sql))) {
+			throw new RuntimeException('Unexpected write');
+		}
 		$this->queries[] = $sql;
 		if ($this->stopAtQuery) { throw new DepositFixturePageStop('Query reached'); }
 		fwrite(STDOUT, json_encode(array('sql' => $sql), JSON_THROW_ON_ERROR)."\n");
@@ -143,6 +148,19 @@ if ($mode === 'page') {
 	require_once __DIR__.'/../class/jpsuncustomerdepositassociation.class.php';
 	$association = new JpsunCustomerDepositAssociation($db);
 	$output = array('lines' => $association->getHistoricalLines((int) $input['invoice_id'], (int) $input['deposit_id']));
+} elseif ($mode === 'association_legacy_repair') {
+	require_once __DIR__.'/../class/jpsuncustomerdepositassociation.class.php';
+	$db->allowLegacyRepair = true;
+	$association = new JpsunCustomerDepositAssociation($db);
+	$deposit = (new ReflectionClass(Facture::class))->newInstanceWithoutConstructor();
+	$deposit->id = 4;
+	$deposit->socid = 1;
+	$deposit->total_ht = 1418.96;
+	$deposit->total_tva = 78.04;
+	$deposit->total_ttc = 1497;
+	$repair = new ReflectionMethod($association, 'consumeHistoricalCredit');
+	$repair->setAccessible(true);
+	$output = array('error' => $repair->invoke($association, $user, $deposit, 10, 109));
 } elseif ($mode === 'association_targets') {
 	require_once __DIR__.'/../class/jpsuncustomerdepositassociation.class.php';
 	$cutoff = strtotime('2026-12-01');

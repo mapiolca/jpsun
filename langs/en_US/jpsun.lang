@@ -490,6 +490,7 @@ DepositControlHistoryNoLine=This invoice has no line with a negative amount befo
 DepositControlHistoryBlockedLines=The negative lines on this invoice are blocked. See the reason in the dialog.
 DepositControlHistoryLineOtherCredit=This line is linked to another discount or credit.
 DepositControlHistoryLineUsedCredit=This line or its credit is already used.
+DepositControlHistoryAttachUsedCredit=Link the already used credit to the deposit
 DepositControlHistoryLineMismatch=The line must match this deposit credit before tax, VAT and including tax, in the company currency.
 DepositControlHistorySingleCredit=This association requires one credit with a single VAT rate and code.
 DepositControlApplyCredit=Apply the credit

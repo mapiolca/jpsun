@@ -7,6 +7,7 @@
 - Actions de masse et modale natives pour associer un ou plusieurs acomptes à une commande ou imputer leurs crédits Dolibarr sur une facture brouillon du même client et de la même entité. Un lien avec une commande permet encore l’imputation sur facture. Un acompte déjà imputé ou une seconde liaison à une commande bloque le lot.
 - Reconstitution de la consommation d’un acompte sur une ligne négative existante d’une facture du tiers, y compris validée ou soldée. Si nécessaire, création du crédit natif Dolibarr et imputation dans la même transaction, sans recalcul de la facture ni création de paiement.
 - Le choix de la ligne historique tient compte du montant HT, permet de compléter une liaison vers le crédit du même acompte ou vers un crédit disparu et indique pourquoi une ligne est bloquée.
+- Rattachement à l’acompte d’un crédit historique déjà consommé dont le motif identifie précisément l’acompte. Le rapport exploite ensuite la consommation existante.
 - Projets non soldés : colonne Environnement après les colonnes métier, commandes de liste placées selon la préférence Dolibarr et un seul bouton CSV visible.
 - Projets non soldés : état du projet en badge et filtre multisélection Brouillon, Ouvert et Clôturé. Les projets ouverts sont présélectionnés.
 - Le menu Contrôle des acomptes clients apparaît dans la rubrique Rapports et sur le rapport lui-même.

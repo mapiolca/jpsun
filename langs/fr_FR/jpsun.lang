@@ -496,6 +496,7 @@ DepositControlHistoryNoLine=Cette facture ne contient aucune ligne dont le monta
 DepositControlHistoryBlockedLines=Les lignes négatives de cette facture sont bloquées. Consultez le motif affiché dans la modale.
 DepositControlHistoryLineOtherCredit=Cette ligne est rattachée à une autre remise ou à un autre crédit.
 DepositControlHistoryLineUsedCredit=Cette ligne ou son crédit est déjà utilisé.
+DepositControlHistoryAttachUsedCredit=Rattacher le crédit déjà consommé à l’acompte
 DepositControlHistoryLineMismatch=La ligne doit correspondre au crédit de cet acompte en HT, TVA et TTC, dans la devise de la société.
 DepositControlHistorySingleCredit=Cette association requiert un seul crédit correspondant à un seul taux et code de TVA.
 DepositControlApplyCredit=Imputer le crédit

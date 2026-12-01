@@ -96,7 +96,10 @@ class DepositControlTest(unittest.TestCase):
                     reply = {'error': 'Fixture evidence query failed'}
                 else:
                     sql = message['sql']
-                    self.assertTrue(sql.startswith('SELECT '), sql)
+                    self.assertTrue(sql.startswith('SELECT ') or (
+                        options.get('mode') == 'association_legacy_repair'
+                        and sql == 'UPDATE fixture_societe_remise_except SET fk_facture_source = 4 WHERE rowid = 202'
+                    ), sql)
                     try:
                         reply = {'rows': [dict(row) for row in self.db.execute(sql.removesuffix(' FOR UPDATE'))]}
                     except Exception:
@@ -294,27 +297,60 @@ class DepositControlTest(unittest.TestCase):
             ALTER TABLE fixture_societe_remise_except ADD COLUMN fk_soc INTEGER;
             ALTER TABLE fixture_societe_remise_except ADD COLUMN description TEXT;
             INSERT INTO fixture_societe_remise_except
-                (rowid,fk_facture_source,amount_ttc,discount_type,entity,fk_soc,description)
-                VALUES(200,4,1497,0,1,1,'(DEPOSIT)'), (201,1,40,0,1,1,'(DEPOSIT)');
+                (rowid,fk_facture_source,amount_ttc,fk_facture_line,discount_type,entity,fk_soc,description)
+                VALUES(200,4,1497,NULL,0,1,1,'(DEPOSIT)'), (201,1,40,NULL,0,1,1,'(DEPOSIT)'),
+                      (202,NULL,1497,109,0,1,1,'Acompte n° UNPAID En date du 01/01/2026'),
+                      (203,NULL,1497,110,0,1,1,'Acompte n° UNPAID2 En date du 01/01/2026'),
+                      (204,NULL,1497,111,0,1,1,'Acompte n° UNPAID En date du 02/01/2026');
             UPDATE fixture_facturedet SET total_ht=-40 WHERE rowid=100;
             INSERT INTO fixture_facturedet (rowid,fk_facture,description,rang,total_ht,total_ttc,fk_remise_except)
                 VALUES (104,10,'Historical free line',1,-1418.96,0,NULL),
                        (105,10,'Existing link to this deposit',2,-1418.96,-1497,200),
                        (106,10,'Existing link to another deposit',3,-1418.96,-1497,201),
                        (107,10,'Wrong sign',4,1418.96,1497,NULL),
-                       (108,10,'Missing credit',5,-1418.96,-1497,999);
+                       (108,10,'Missing credit',5,-1418.96,-1497,999),
+                       (109,10,'Consumed and named in the reason',6,-1418.96,-1497,202),
+                       (110,10,'Different reference in the reason',7,-1418.96,-1497,203),
+                       (111,10,'Different date in the reason',8,-1418.96,-1497,204);
         """)
         options = dict(mode='association_historical_lines', invoice_id=10, deposit_id=4)
         result = self.run_worker(**options)['lines']
         lines = result['options']
-        self.assertEqual(list(lines), ['104', '105', '108'])
+        self.assertEqual(list(lines), ['104', '105', '108', '109'])
         self.assertIn('Historical free line', lines['104'])
         self.assertIn('Existing link to this deposit', lines['105'])
         self.assertIn('Missing credit', lines['108'])
+        self.assertIn('Link the already used credit to the deposit', lines['109'])
         self.assertTrue(any('This line or its credit is already used' in line for line in result['blocked']))
         self.assertTrue(any('Existing link to another deposit' in line and 'another discount or credit' in line
                             for line in result['blocked']))
+        self.assertTrue(any('Different reference in the reason' in line for line in result['blocked']))
+        self.assertTrue(any('Different date in the reason' in line for line in result['blocked']))
         self.assertIsNone(self.run_worker(**options, fail_query=1)['lines'])
+        self.assertEqual(self.run_worker(mode='association_legacy_repair')['error'], 'DepositControlHistorySingleCredit')
+        self.db.executescript("""
+            DELETE FROM fixture_societe_remise_except WHERE rowid=200;
+            UPDATE fixture_facturedet SET total_tva=-78.04, tva_tx=5.5 WHERE rowid=109;
+            UPDATE fixture_facture SET total_ttc=1497 WHERE rowid=4;
+            CREATE TABLE fixture_facture_fourn(rowid INTEGER, ref TEXT, type INTEGER);
+        """)
+        for column in ('fk_user', 'amount_ht', 'amount_tva', 'amount_localtax1', 'amount_localtax2', 'tva_tx',
+                       'localtax1_tx', 'localtax1_type', 'localtax2_tx', 'localtax2_type', 'vat_src_code',
+                       'multicurrency_amount_ht', 'multicurrency_amount_tva', 'multicurrency_amount_ttc',
+                       'fk_invoice_supplier_line', 'fk_invoice_supplier', 'fk_invoice_supplier_source', 'datec'):
+            self.db.execute('ALTER TABLE fixture_societe_remise_except ADD COLUMN ' + column)
+        self.db.execute('UPDATE fixture_societe_remise_except SET amount_ht=1418.96, amount_tva=78.04, tva_tx=5.5, amount_ttc=1496 WHERE rowid=202')
+        self.assertEqual(self.run_worker(mode='association_legacy_repair')['error'], 'DepositControlHistoryLineMismatch')
+        self.assertIsNone(self.db.execute('SELECT fk_facture_source FROM fixture_societe_remise_except WHERE rowid=202').fetchone()[0])
+        self.db.execute('UPDATE fixture_societe_remise_except SET amount_ttc=1497 WHERE rowid=202')
+        self.assertEqual(self.run_worker(mode='association_legacy_repair')['error'], '')
+        credit = self.db.execute('SELECT fk_facture_source, fk_facture_line, amount_ttc FROM fixture_societe_remise_except WHERE rowid=202').fetchone()
+        self.assertEqual(tuple(credit), (4, 109, 1497))
+        report = self.run_worker(filter={'applications': 'INV1'})['lines']['4']
+        self.assertEqual(report['applied'], 1497)
+        self.assertEqual(report['applications'][0]['ref'], 'INV1')
+        self.assertEqual(self.run_worker(mode='association_selection', deposit_ids=[4], type='facture')['error'],
+                         'DepositControlAlreadyConsumed')
         self.db.execute('UPDATE fixture_facture SET entity=2 WHERE rowid=10')
         self.assertEqual(self.run_worker(**options)['lines'], {'options': [], 'blocked': []})
 

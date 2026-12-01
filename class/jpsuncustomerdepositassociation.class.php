@@ -256,8 +256,12 @@ class JpsunCustomerDepositAssociation
 			$label = trim(dol_string_nohtmltag((string) ($line->description ?: $line->label)));
 			$label = $langs->transnoentities('Line').' '.$line->rang.' — '.dol_trunc($label, 60)
 				.' — '.$langs->transnoentities('TotalHT').' '.price((float) $line->total_ht);
-			$error = $this->getHistoricalLineError($line);
+			$legacy = $this->isLegacyConsumedCredit($line);
+			$error = $this->getHistoricalLineError($line, $legacy);
 			if ($error === '') {
+				if ($legacy) {
+					$label .= ' — '.$langs->transnoentities('DepositControlHistoryAttachUsedCredit');
+				}
 				$options[(int) $line->rowid] = $label;
 			} else {
 				$blocked[] = $label.' — '.$langs->transnoentities($error);
@@ -278,7 +282,10 @@ class JpsunCustomerDepositAssociation
 		global $conf;
 		$prefix = $this->db->prefix();
 		$sql = 'SELECT l.rowid, l.rang, l.description, l.label, l.total_ht, l.total_tva, l.total_ttc,';
-		$sql .= ' l.total_localtax1, l.total_localtax2, l.tva_tx, l.vat_src_code, l.fk_remise_except, i.multicurrency_code,';
+		$sql .= ' l.total_localtax1, l.total_localtax2, l.tva_tx, l.vat_src_code, l.fk_remise_except, i.multicurrency_code, d.ref AS deposit_ref, d.datef AS deposit_date,';
+		$sql .= ' CASE WHEN r.entity = i.entity AND r.fk_soc = i.fk_soc AND r.discount_type = 0 AND COALESCE(r.fk_facture_source, 0) = 0';
+		$sql .= ' AND (r.fk_facture_line = l.rowid OR (COALESCE(r.fk_facture_line, 0) = 0 AND r.fk_facture = i.rowid))';
+		$sql .= ' AND (COALESCE(r.fk_facture, 0) = 0 OR r.fk_facture = i.rowid) THEN r.description END AS legacy_reason,';
 		$sql .= ' CASE WHEN COALESCE(l.fk_remise_except, 0) > 0 AND r.rowid IS NULL THEN 1 ELSE 0 END AS orphan_credit,';
 		$sql .= " CASE WHEN r.rowid IS NOT NULL AND COALESCE(r.entity, 0) = i.entity AND COALESCE(r.fk_soc, 0) = i.fk_soc";
 		$sql .= " AND r.fk_facture_source = d.rowid AND r.discount_type = 0 AND r.description LIKE '(DEPOSIT)%' THEN 1 ELSE 0 END AS matching_credit,";
@@ -296,11 +303,27 @@ class JpsunCustomerDepositAssociation
 	}
 
 	/**
+	 * Older consumed discounts may name the deposit in their reason while lacking its native source ID.
 	 * @param stdClass $line Row from historicalLinesSql()
+	 * @return bool
+	 */
+	private function isLegacyConsumedCredit($line)
+	{
+		return is_string($line->legacy_reason)
+			&& preg_match('/^Acompte n°\h+'.preg_quote((string) $line->deposit_ref, '/').'\h+En date du\h+(\d{2})\/(\d{2})\/(\d{4})$/Du', trim($line->legacy_reason), $date) === 1
+			&& $date[3].'-'.$date[2].'-'.$date[1] === substr((string) $line->deposit_date, 0, 10);
+	}
+
+	/**
+	 * @param stdClass $line Row from historicalLinesSql()
+	 * @param bool $legacy Whether the native discount already consumes this line and names the selected deposit
 	 * @return string Blocking explanation, or empty for a selectable line
 	 */
-	private function getHistoricalLineError($line)
+	private function getHistoricalLineError($line, $legacy)
 	{
+		if ($legacy) {
+			return '';
+		}
 		if ((int) $line->fk_remise_except > 0 && !(int) $line->orphan_credit && !(int) $line->matching_credit) {
 			return 'DepositControlHistoryLineOtherCredit';
 		}
@@ -329,14 +352,19 @@ class JpsunCustomerDepositAssociation
 			|| (!empty($deposit->multicurrency_code) && $deposit->multicurrency_code !== $conf->currency)) {
 			return 'DepositControlHistoryLineMismatch';
 		}
-		$error = $this->getHistoricalLineError($line);
+		$legacy = $this->isLegacyConsumedCredit($line);
+		$error = $this->getHistoricalLineError($line, $legacy);
 		if ($error !== '') {
 			return $error;
 		}
 
 		$sql = 'SELECT rowid, fk_soc, fk_facture, fk_facture_line FROM '.$this->db->prefix().'societe_remise_except';
 		$sql .= ' WHERE discount_type = 0 AND entity = '.((int) $conf->entity);
-		$sql .= ' AND (fk_facture_source = '.((int) $deposit->id).' OR fk_facture_line = '.$lineid.') FOR UPDATE';
+		$sql .= ' AND (fk_facture_source = '.((int) $deposit->id).' OR fk_facture_line = '.$lineid;
+		if ($legacy) {
+			$sql .= ' OR rowid = '.((int) $line->fk_remise_except);
+		}
+		$sql .= ') FOR UPDATE';
 		$resql = $this->db->query($sql);
 		if (!$resql) {
 			return 'Error';
@@ -344,11 +372,14 @@ class JpsunCustomerDepositAssociation
 		$count = $this->db->num_rows($resql);
 		$existing = $this->db->fetch_object($resql);
 		$this->db->free($resql);
-		if ($existing && (!empty($existing->fk_facture) || !empty($existing->fk_facture_line))) {
+		if (!$legacy && $existing && (!empty($existing->fk_facture) || !empty($existing->fk_facture_line))) {
 			return 'DepositControlAlreadyConsumed';
 		}
 		if ($count > 1 || ($existing && (int) $existing->fk_soc !== (int) $deposit->socid)) {
 			return 'DepositControlHistorySingleCredit';
+		}
+		if ($legacy && (!$existing || (int) $existing->rowid !== (int) $line->fk_remise_except)) {
+			return 'DepositControlHistoryLineMismatch';
 		}
 		$credit = new DiscountAbsolute($this->db);
 		if ($existing) {
@@ -376,7 +407,7 @@ class JpsunCustomerDepositAssociation
 				return $error;
 			}
 		}
-		if (strpos((string) $credit->description, '(DEPOSIT)') !== 0
+		if ((!$legacy && strpos((string) $credit->description, '(DEPOSIT)') !== 0)
 			|| (float) $line->total_localtax1 !== 0.0 || (float) $line->total_localtax2 !== 0.0
 			|| (float) $credit->tva_tx !== (float) $line->tva_tx
 			|| (string) $credit->vat_src_code !== (string) $line->vat_src_code
@@ -384,6 +415,16 @@ class JpsunCustomerDepositAssociation
 			|| (float) price2num($credit->amount_tva + $line->total_tva, 'MT') !== 0.0
 			|| (float) price2num($credit->amount_ttc + $line->total_ttc, 'MT') !== 0.0) {
 			return 'DepositControlHistoryLineMismatch';
+		}
+		if ($legacy) {
+			if ((int) $credit->fk_facture_source !== 0
+				|| (float) price2num($credit->amount_ht - $deposit->total_ht, 'MT') !== 0.0
+				|| (float) price2num($credit->amount_tva - $deposit->total_tva, 'MT') !== 0.0
+				|| (float) price2num($credit->amount_ttc - $deposit->total_ttc, 'MT') !== 0.0) {
+				return 'DepositControlHistoryLineMismatch';
+			}
+			// The credit is already consumed by this invoice. Complete only its source reference.
+			return $credit->setValueFrom('fk_facture_source', $deposit->id, 'societe_remise_except', $credit->id, 'int', 'rowid', $user, '', '') < 0 ? 'Error' : '';
 		}
 		// The existing invoice line proves the application, not the receipt of a payment.
 		$invoiceLine = new FactureLigne($this->db);
