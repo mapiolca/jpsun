@@ -1,5 +1,11 @@
 # JPSUN - Notes de versions (ChangeLog)
 
+## 1.27.0 (01/12/2026)
+
+- Contrôle des acomptes clients : acomptes émis sans encaissement inclus, état « Non encaissé » filtrable et filtres de dates vides au premier affichage.
+- Références seules pour les commandes et factures consommatrices. Les infobulles donnent la légende des états et le détail des imputations à la date d’arrêté.
+- Sélection d’un acompte pour l’associer à une commande ou imputer son crédit Dolibarr disponible sur une facture brouillon du même client et de la même entité, dans la devise de la société.
+
 ## 1.26.1 (24/11/2026)
 
 - Modèle de facture JPSUN : espacement régulier des champs de l’en-tête et des références liées, y compris sur plusieurs lignes. Les libellés « Émetteur » et « Adressé à », les cadres et le début du tableau descendent ensemble quand l’en-tête s’allonge.

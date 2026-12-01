@@ -11,7 +11,7 @@
 - 
 ### Version
 
-- Version : 1.26.1
+- Version : 1.27.0
 - PHP : 8.0+
 - Compatibilité : Dolibarr 20+
 
@@ -59,7 +59,9 @@ Les limites et validations de la version `1.23.0` sont consignées dans [les pre
 
 Le rétroportage demandé de [Dolibarr/dolibarr#42407](https://github.com/Dolibarr/dolibarr/pull/42407) ajoute **Comptabilité > Régularisations > Contrôle des acomptes clients** par le hook natif `menuLeftMenuItems`, sans modification du core. Il nécessite les modules JPSUN, Comptabilité en partie double et Factures, un utilisateur interne et le droit natif de lecture des rapports comptables. Les restrictions commerciales s’appliquent avant pagination ; ce contrôle comptable reste dans l’entité courante, sans afficher les factures partagées d’une autre entité.
 
-Le rapport reprend les encaissements, remboursements, avoirs et utilisations à la date d’arrêté, les factures consommatrices et les commandes directement liées accessibles. Les montants sont TTC dans la devise de la société. Le reliquat ne constitue ni un calcul de PCA ni un solde comptable, et aucune écriture n’est produite. Les liaisons et statuts actuels ne permettent pas de reconstituer les suppressions ou modifications historiques ni de prouver une livraison.
+Le rapport reprend les acomptes émis, y compris les acomptes sans encaissement à la date d’arrêté, ainsi que les encaissements, remboursements, avoirs et utilisations. Les factures consommatrices et les commandes liées sont affichées par référence. L’infobulle d’une facture indique la date, le montant imputé TTC et la prise en compte à la date d’arrêté. Les montants du rapport sont dans la devise de la société. Les liaisons et statuts actuels ne permettent pas de reconstituer les suppressions ou modifications historiques ni de prouver une livraison.
+
+Depuis la version 1.27.0, les utilisateurs disposant des droits de modification correspondants peuvent sélectionner un acompte puis choisir une commande ou une facture brouillon du même client et de la même entité. L’imputation sur facture utilise un crédit d’acompte déjà converti dans Dolibarr, dans la devise de la société, et requiert que son montant disponible puisse être imputé intégralement. La ligne est visible comme imputation effective dans le rapport lorsque la facture consommatrice est validée et entre dans la date d’arrêté.
 
 Le menu, l’accès direct et le service sont désactivés à partir de Dolibarr 26, préversions incluses. Si une instance antérieure expose déjà le contrôle natif, le hook conserve son entrée sans doublon. L’onglet Compatibilité précise les conditions d’accès. Après déploiement, actualiser les hooks persistés par le parcours natif de mise à jour du module, en conservant les réglages existants ; aucune activation ou réactivation automatique n’est effectuée.
 

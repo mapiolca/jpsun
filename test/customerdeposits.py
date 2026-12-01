@@ -26,9 +26,10 @@ class DepositControlTest(unittest.TestCase):
         cls.page_temp = tempfile.TemporaryDirectory(prefix='deposit-page-', dir=runtime)
         cls.page_module = Path(cls.page_temp.name) / 'htdocs/custom/jpsun'
         (cls.page_module / 'class').mkdir(parents=True)
-        for name in ('customerdeposits.php', 'class/jpsuncustomerdepositreport.class.php',
-                     'class/jpsuncustomerdepositcompatibility.class.php'):
-            if name == 'customerdeposits.php':
+        (cls.page_module / 'ajax').mkdir()
+        for name in ('customerdeposits.php', 'ajax/customerdeposits.php', 'class/jpsuncustomerdepositreport.class.php',
+                     'class/jpsuncustomerdepositcompatibility.class.php', 'class/jpsuncustomerdepositassociation.class.php'):
+            if not name.startswith('class/'):
                 (cls.page_module / name).write_bytes((HERE.parent / name).read_bytes())
             else:
                 source = (HERE.parent / name).as_posix().replace("'", "\\'")
@@ -119,7 +120,7 @@ class DepositControlTest(unittest.TestCase):
 
     def test_partial_receipt_application_and_evidence(self):
         data = self.run_worker()
-        self.assertEqual(data['total'], 2)
+        self.assertEqual(data['total'], 3)
         line = data['lines']['1']
         self.assertEqual(line['calculation']['remaining'], 20)
         self.assertEqual(line['calculation']['received'], 60)
@@ -130,7 +131,7 @@ class DepositControlTest(unittest.TestCase):
 
     def test_full_application_stays_in_all_and_cleared(self):
         data = self.run_worker(cutoff='2027-01-31', filter={'status': 'cleared'})
-        self.assertEqual(list(data['lines']), ['1'])
+        self.assertEqual(list(data['lines']), ['1', '4'])
         self.assertEqual(data['lines']['1']['calculation']['remaining'], 0)
         self.assertIn('1', self.run_worker(cutoff='2027-01-31')['lines'])
         self.assertNotIn('1', self.run_worker(cutoff='2027-01-31', filter={'status': 'outstanding'})['lines'])
@@ -143,16 +144,66 @@ class DepositControlTest(unittest.TestCase):
                 self.assertEqual(line['applied'], 0)
                 self.assertFalse(line['applications'][0]['at_cutoff'])
 
-    def test_unpaid_and_later_deposits_excluded(self):
-        self.db.execute("UPDATE fixture_facture SET datef='2027-01-01' WHERE rowid=1")
-        data = self.run_worker()
-        self.assertEqual(list(data['lines']), ['3'])
+    def test_unpaid_deposits_use_the_cutoff_and_include_zero_amounts(self):
+        self.db.executescript("""
+            UPDATE fixture_facture SET date_valid='2027-01-01' WHERE rowid=1;
+            UPDATE fixture_facture SET fk_statut=0 WHERE rowid=3;
+            INSERT INTO fixture_paiement_facture VALUES(2,4,100);
+        """)
+        for filters in ({}, {'control_status': 'DepositControlUnpaid'}, {'received': '0', 'refunds': '0', 'remaining': '0'}):
+            data = self.run_worker(filter=filters)
+            self.assertEqual(list(data['lines']), ['4'])
+            self.assertEqual(data['lines']['4']['calculation'], dict(received=0, remaining=0, status='DepositControlUnpaid'))
+        self.assertEqual(self.run_worker(cutoff='2027-01-31')['lines']['4']['calculation']['status'], 'DepositControlOutstanding')
+
+    def test_ajax_application_requires_the_report_scope_and_existing_relationship(self):
+        get = dict(deposit_tooltip='application', deposit_id='1', invoice_id='10', cutoff='1796083200')
+        page = dict(mode='page', page_path=str(self.page_module / 'ajax/customerdeposits.php'))
+        data = self.run_worker(**page, get=get)
+        self.assertEqual(data['status'], 200)
+        self.assertIn('Applied amount', data['html'])
+        self.assertIn('Applied by cutoff', data['html'])
+        later = self.run_worker(**page, get=dict(get, invoice_id='11'))
+        self.assertIn('After cutoff or not validated', later['html'])
+        self.assertEqual(self.run_worker(**page, get=dict(get, deposit_id='4'))['status'], 404)
+        self.assertEqual(self.run_worker(**page, get=get, entity=2)['status'], 404)
+        self.assertTrue(self.run_worker(**page, get=get, denied=['accounting.comptarapport.lire'])['denied'])
+        legend = self.run_worker(**page, get={'deposit_tooltip': 'status'}, language='fr_FR')
+        self.assertIn('Non encaissé', unescape(legend['html']))
+
+    def test_association_targets_use_customer_entity_status_and_write_permissions(self):
+        self.db.executescript("""
+            INSERT INTO fixture_facture VALUES
+                (20, 'Draft', 0, 1, 1, '2026-11-01', NULL, 0, 100, NULL),
+                (21, 'Other entity', 0, 2, 1, '2026-11-01', NULL, 0, 100, NULL),
+                (22, 'Other customer', 0, 1, 2, '2026-11-01', NULL, 0, 100, NULL),
+                (23, 'Draft deposit', 3, 1, 1, '2026-11-01', NULL, 0, 100, NULL);
+            INSERT INTO fixture_commande VALUES
+                (2, 'Other entity', 1, '2026-01-01', NULL, NULL, 2, 1),
+                (3, 'Other customer', 1, '2026-01-01', NULL, NULL, 1, 2),
+                (4, 'Later', 1, '2027-01-01', NULL, NULL, 1, 1);
+        """)
+        options = dict(mode='association_targets', deposit_id=1)
+        self.assertEqual(self.run_worker(**options), {'commande': {'commande_1': 'ORDER1'}, 'facture': {'facture_20': 'Draft'}})
+        self.assertEqual(self.run_worker(**options, denied=['commande.creer']), {'facture': {'facture_20': 'Draft'}})
+        self.assertEqual(self.run_worker(**options, denied=['facture.creer']), [])
+        self.assertEqual(self.run_worker(**options, entity=2), [])
+        self.assertEqual(self.run_worker(mode='association_targets', deposit_id=4), {'commande': {'commande_1': 'ORDER1'}})
+
+    def test_association_actions_refuse_get_and_read_only_actors(self):
+        page = dict(mode='page', page_path=str(self.page_module / 'customerdeposits.php'))
+        for action in ('prepare_association', 'confirm_association'):
+            denied_get = self.run_worker(**page, get={'action': action})
+            denied_post = self.run_worker(**page, method='POST', post={'action': action}, denied=['facture.creer'])
+            for denied in (denied_get, denied_post):
+                self.assertTrue(denied['denied'])
+                self.assertEqual(denied['queries'], [])
 
     def test_entity_and_commercial_restrictions(self):
         self.assertEqual(list(self.run_worker(entity=2)['lines']), ['2'])
         data = self.run_worker(denied=['societe.client.voir'])
-        self.assertEqual(list(data['lines']), ['1'])
-        self.assertEqual(data['total'], 1)
+        self.assertEqual(list(data['lines']), ['1', '4'])
+        self.assertEqual(data['total'], 2)
         self.assertEqual(data['totals']['received'], 60)
 
     def test_access_denied_without_queries_even_for_admin(self):
@@ -259,17 +310,17 @@ class DepositControlTest(unittest.TestCase):
                 self.assertEqual(data['totals']['received'], 0)
 
     def test_filters_sort_pagination_and_quotes(self):
-        data = self.run_worker(limit=1, offset=1, sortfield='f.ref', sortorder='DESC')
-        self.assertEqual(data['total'], 2)
+        data = self.run_worker(limit=1, offset=2, sortfield='f.ref', sortorder='DESC')
+        self.assertEqual(data['total'], 3)
         self.assertEqual(list(data['lines']), ['1'])
         self.assertEqual(self.run_worker(filter={'ref': 'D3'})['total'], 1)
         self.assertEqual(self.run_worker(filter={'thirdparty': 'Client Two'})['total'], 1)
         self.assertEqual(self.run_worker(filter={'ref': "' OR 1=1 --"})['total'], 0)
-        self.assertEqual(self.run_worker(sortfield='f.ref; DROP TABLE fixture_facture')['total'], 2)
+        self.assertEqual(self.run_worker(sortfield='f.ref; DROP TABLE fixture_facture')['total'], 3)
 
     def test_all_amount_columns_filter_before_count_and_pagination(self):
-        cases = [('invoiced', '=120', {'1'}), ('received', '<100', {'1'}),
-                 ('refunds', '0', {'1', '3'}), ('credited', '=0', {'1', '3'}),
+        cases = [('invoiced', '=120', {'1'}), ('received', '<100', {'1', '4'}),
+                 ('refunds', '0', {'1', '3', '4'}), ('credited', '=0', {'1', '3', '4'}),
                  ('applied', '>=40', {'1'}), ('remaining', '>20', {'3'})]
         for field, value, expected in cases:
             with self.subTest(field=field):
@@ -289,8 +340,8 @@ class DepositControlTest(unittest.TestCase):
             UPDATE fixture_paiement SET datep='2026-06-02 23:59:59' WHERE rowid=4;
         """)
         cases = [({'invoice_start': day('2026-02-01'), 'invoice_end': day('2026-02-01')}, {'3'}),
-                 ({'invoice_end': day('2026-01-31')}, {'1'}),
-                 ({'invoice_start': day('2026-01-01')}, {'1', '3'}),
+                 ({'invoice_end': day('2026-01-31')}, {'1', '4'}),
+                 ({'invoice_start': day('2026-01-01')}, {'1', '3', '4'}),
                  ({'payment_start': day('2026-06-02'), 'payment_end': day('2026-06-02')}, {'3'}),
                  ({'payment_end': day('2026-06-01')}, {'1'})]
         for filters, expected in cases:
@@ -458,7 +509,7 @@ class DepositControlTest(unittest.TestCase):
     def test_simple_accounting_report_uses_its_own_permission(self):
         simple = dict(modules=['jpsun', 'comptabilite', 'invoice', 'order'])
         data = self.run_worker(**simple, denied=['accounting.comptarapport.lire'])
-        self.assertEqual(data['result'], 2)
+        self.assertEqual(data['result'], 3)
         self.assertEqual(data['queries'], 4)
         self.assertEqual(data['lines']['1']['calculation']['remaining'], 20)
         self.assertEqual(self.run_worker(**simple)['lines'], self.run_worker()['lines'])
@@ -523,7 +574,6 @@ class DepositControlTest(unittest.TestCase):
     def test_french_catalog_loads_natively_without_english_fallback(self):
         french = self.run_worker(mode='translations', language='fr_FR')
         english = self.run_worker(mode='translations', language='en_US')
-        self.assertEqual(len(french), 23)
         self.assertEqual(set(french), set(english))
         for key, translated in french.items():
             with self.subTest(key=key):

@@ -46,6 +46,7 @@ if (!JpsunCustomerDepositCompatibility::isAvailable() || $user->socid > 0 || !($
 	accessforbidden();
 }
 
+$controlstatuses = JpsunCustomerDepositReport::CONTROL_STATUSES;
 $date_cutoff = GETPOSTDATE('date_cutoff', 'getpost', 'tzserver');
 $search_ref = GETPOST('search_ref', 'alphanohtml');
 $search_thirdparty = GETPOST('search_thirdparty', 'alphanohtml');
@@ -66,7 +67,7 @@ $search_dates = array(
 $search_applications = GETPOST('search_applications', 'alphanohtml');
 $search_orders = GETPOST('search_orders', 'alphanohtml');
 $search_control_status = GETPOST('search_control_status', 'aZ');
-if (!in_array($search_control_status, array('', 'DepositControlOutstanding', 'DepositControlCleared', 'DepositControlInconsistent'), true)) {
+if (!in_array($search_control_status, $controlstatuses, true)) {
 	$search_control_status = '';
 }
 $limit = GETPOSTINT('limit') > 0 ? GETPOSTINT('limit') : $conf->liste_limit;
@@ -75,6 +76,11 @@ $sortfield = GETPOST('sortfield', 'aZ09comma');
 $sortorder = dol_strtoupper(GETPOST('sortorder', 'aZ09comma')) === 'DESC' ? 'DESC' : 'ASC';
 $contextpage = 'jpsuncustomerdepositcontrollist';
 $action = GETPOST('action', 'aZ09');
+$canassociate = $user->hasRight('facture', 'lire') && $user->hasRight('facture', 'creer');
+$associationaction = $action === 'prepare_association' || $action === 'confirm_association';
+if ($associationaction && (!$canassociate || ($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST')) {
+	accessforbidden();
+}
 $hookmanager->initHooks(array('jpsuncustomerdepositlist'));
 $arrayfields = array(
 	'f.ref' => array('label' => 'Invoice', 'checked' => '1', 'position' => 10),
@@ -147,6 +153,46 @@ if (empty($date_cutoff)) {
 	}
 }
 
+$associationdeposit = null;
+$associationoptions = array();
+$associationtarget = GETPOST('association_target', 'aZ09');
+if ($associationaction) {
+	if ($reshook < 0) {
+		accessforbidden();
+	}
+	require_once __DIR__.'/class/jpsuncustomerdepositassociation.class.php';
+	$association = new JpsunCustomerDepositAssociation($db);
+	$selecteddeposits = $action === 'prepare_association' ? GETPOST('toselect', 'array:int') : array(GETPOSTINT('deposit_id'));
+	if (count($selecteddeposits) !== 1 || (int) reset($selecteddeposits) <= 0) {
+		setEventMessages($langs->trans('DepositControlSelectOne'), null, 'errors');
+	} else {
+		$selecteddeposit = (int) reset($selecteddeposits);
+		$selectedreport = new JpsunCustomerDepositReport($db);
+		if ($selectedreport->fetchAll($user, $date_cutoff, array('deposit_id' => $selecteddeposit), 1) <= 0) {
+			setEventMessages($langs->trans('DepositControlInvalidAssociation'), null, 'errors');
+		} else {
+			$associationdeposit = $selectedreport->lines[$selecteddeposit];
+			if ($action === 'confirm_association') {
+				$error = $association->associate($user, $selecteddeposit, $associationtarget, $date_cutoff);
+				if ($error === '') {
+					setEventMessages($langs->trans('DepositControlAssociationSaved'), null, 'mesgs');
+					$cutoffparts = dol_getdate($date_cutoff, false, 'tzserver');
+					header('Location: '.dol_buildpath('/jpsun/customerdeposits.php', 1).'?mainmenu=accountancy'
+						.'&date_cutoffday='.$cutoffparts['mday'].'&date_cutoffmonth='.$cutoffparts['mon'].'&date_cutoffyear='.$cutoffparts['year']);
+					exit;
+				}
+				setEventMessages($langs->trans($error), null, 'errors');
+			}
+			foreach ($association->getTargets($user, $associationdeposit, $date_cutoff) as $type => $targets) {
+				$label = $langs->trans($type === 'commande' ? 'Order' : 'DepositControlConsumingInvoice');
+				foreach ($targets as $id => $ref) {
+					$associationoptions[$id] = $label.' — '.$ref;
+				}
+			}
+		}
+	}
+}
+
 $filter = array_merge(array('ref' => $search_ref, 'thirdparty' => $search_thirdparty, 'status' => $search_status,
 	'applications' => $search_applications, 'orders' => $search_orders, 'control_status' => $search_control_status), $search_amounts, $search_dates);
 $result = $reshook < 0 ? -1 : $report->fetchAll($user, $date_cutoff, $filter, $limit, $page * $limit, $sortfield, $sortorder);
@@ -163,6 +209,7 @@ $invoice = new Facture($db);
 $thirdparty = new Societe($db);
 $orderobject = new Commande($db);
 $title = $langs->trans('CustomerDepositControl');
+$tooltipurl = dol_escape_htmltag(dol_buildpath('/jpsun/ajax/customerdeposits.php', 1)).'?deposit_tooltip=';
 $dateparts = dol_getdate($date_cutoff, false, 'tzserver');
 $leftmenu = $simpleaccounting ? 'accountancy_report_customerdeposits' : 'accountancy_accountancy_customerdeposits';
 $param = '&mainmenu=accountancy&leftmenu='.$leftmenu;
@@ -182,6 +229,29 @@ if ($limit != $conf->liste_limit) {
 }
 
 llxHeader('', $title, '', '', 0, 0, '', '', '', 'mod-accountancy page-customerdeposits');
+
+if ($associationdeposit) {
+	print '<form method="POST" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'" class="fichecenter">';
+	print '<input type="hidden" name="token" value="'.newToken().'">';
+	print '<input type="hidden" name="mainmenu" value="accountancy">';
+	print '<input type="hidden" name="leftmenu" value="'.$leftmenu.'">';
+	print '<input type="hidden" name="deposit_id" value="'.(int) $associationdeposit->rowid.'">';
+	foreach (array('day' => 'mday', 'month' => 'mon', 'year' => 'year') as $field => $part) {
+		print '<input type="hidden" name="date_cutoff'.$field.'" value="'.(int) $dateparts[$part].'">';
+	}
+	$invoice->id = (int) $associationdeposit->rowid;
+	$invoice->ref = $associationdeposit->ref;
+	$invoice->type = Facture::TYPE_DEPOSIT;
+	print '<div class="divsearchfield"><label for="association_target">'.$langs->trans('DepositControlAssociate').'</label> '.$invoice->getNomUrl(0, '', 0, 0, '', 1).' ';
+	if ($associationoptions) {
+		print $form->selectarray('association_target', $associationoptions, $associationtarget, 1, 0, 0, '', 0, 0, 0, '', 'maxwidth300');
+		print ajax_combobox('association_target');
+		print ' <button class="button" type="submit" name="action" value="confirm_association">'.$langs->trans('Confirm').'</button>';
+	} else {
+		print '<span class="opacitymedium">'.$langs->trans('DepositControlNoAssociationTarget').'</span>';
+	}
+	print '</div></form>';
+}
 
 print '<form method="GET" action="'.dol_escape_htmltag($_SERVER['PHP_SELF']).'">';
 print '<input type="hidden" name="mainmenu" value="accountancy">';
@@ -228,6 +298,9 @@ print '<div class="divsearchfield"><label for="search_status">'.$langs->trans('D
 print $form->selectarray('search_status', array('all' => $langs->trans('All'), 'outstanding' => $langs->trans('DepositControlOutstanding'), 'cleared' => $langs->trans('DepositControlCleared')), $search_status, 0, 0, 0, '', 0, 0, 0, '', 'maxwidth200');
 print ajax_combobox('search_status');
 print '</div>';
+if ($canassociate && $report->lines) {
+	print '<div class="divsearchfield"><button class="button" type="submit" formmethod="POST" name="action" value="prepare_association">'.$langs->trans('DepositControlAssociate').'</button></div>';
+}
 print '</div>';
 
 $selectedfields = $form->multiSelectArrayWithCheckbox('selectedfields', $arrayfields, $contextpage, $conf->main_checkbox_left_column);
@@ -257,7 +330,7 @@ foreach ($arrayfields as $key => $field) {
 		foreach (array('start' => 'From', 'end' => 'To') as $bound => $label) {
 			$datekey = $prefix.'_'.$bound;
 			print '<div class="nowraponall">'.$langs->trans($label).' ';
-			print $form->selectDate($search_dates[$datekey], 'search_'.$datekey, 0, 0, 1, '', 1, 0, 0, '', '', '', '', 1, '', '', 'tzserver');
+			print $form->selectDate($search_dates[$datekey] ?: -1, 'search_'.$datekey, 0, 0, 1, '', 1, 0, 0, '', '', '', '', 1, '', '', 'tzserver');
 			print '</div>';
 		}
 	} elseif (in_array($key, array('f.total_ttc', 'received', 'refunds', 'credited', 'applied', 'remaining'), true)) {
@@ -269,10 +342,11 @@ foreach ($arrayfields as $key => $field) {
 		print '<input class="flat maxwidth100" name="search_'.$key.'" value="'.dolPrintHTMLForAttribute($value).'"';
 		print ' aria-label="'.dolPrintHTMLForAttribute($langs->transnoentities($field['label'])).'" placeholder="'.dolPrintHTMLForAttribute($langs->transnoentities('Ref')).'">';
 	} elseif ($key === 'status') {
-		print $form->selectarray('search_control_status', array('' => $langs->trans('All'),
-			'DepositControlOutstanding' => $langs->trans('DepositControlOutstanding'),
-			'DepositControlCleared' => $langs->trans('DepositControlCleared'),
-			'DepositControlInconsistent' => $langs->trans('DepositControlInconsistent')), $search_control_status, 0, 0, 0, '', 0, 0, 0, '', 'maxwidth200');
+		$statusoptions = array('' => $langs->trans('All'));
+		foreach ($controlstatuses as $status) {
+			$statusoptions[$status] = $langs->trans($status);
+		}
+		print $form->selectarray('search_control_status', $statusoptions, $search_control_status, 0, 0, 0, '', 0, 0, 0, '', 'maxwidth200');
 		print ajax_combobox('search_control_status');
 	}
 	print '</td>';
@@ -287,6 +361,11 @@ if ($conf->main_checkbox_left_column) {
 }
 foreach ($arrayfields as $key => $field) {
 	if (!empty($field['checked'])) {
+		if ($key === 'status') {
+			$statuslabel = $langs->trans('Status');
+			print '<th class="liste_titre">'.$statuslabel.' <a class="jpsun-deposit-status-help" href="'.$tooltipurl.'status" title="'.$statuslabel.'">'.img_help(1, 0).'</a></th>';
+			continue;
+		}
 		$sortkey = strpos($key, '.') !== false ? $key : '';
 		print_liste_field_titre($field['label'], $_SERVER['PHP_SELF'], $sortkey, '', $param, '', $sortfield, $sortorder, in_array($key, array('f.total_ttc', 'received', 'refunds', 'credited', 'applied', 'remaining')) ? 'right' : '');
 	}
@@ -303,8 +382,11 @@ foreach ($report->lines as $line) {
 	$thirdparty->id = (int) $line->fk_soc;
 	$thirdparty->name = $line->thirdparty_name;
 	print '<tr class="oddeven">';
+	$selection = $canassociate ? '<input type="checkbox" class="jpsun-deposit-selection" name="toselect[]" value="'.(int) $line->rowid
+		.'" aria-label="'.dolPrintHTMLForAttribute($langs->transnoentities('DepositControlSelectDeposit', $line->ref)).'"'
+		.($associationdeposit && (int) $associationdeposit->rowid === (int) $line->rowid ? ' checked' : '').'>' : '';
 	if ($conf->main_checkbox_left_column) {
-		print '<td></td>';
+		print '<td class="center">'.$selection.'</td>';
 	}
 	foreach ($arrayfields as $key => $field) {
 		if (empty($field['checked'])) {
@@ -343,10 +425,9 @@ foreach ($report->lines as $line) {
 					$invoice->id = (int) $application->rowid;
 					$invoice->ref = $application->ref;
 					$invoice->type = (int) $application->type;
-					print '<div class="nowraponall">';
-					print $user->hasRight('facture', 'lire') ? $invoice->getNomUrl(1, '', 0, 0, '', 1) : dolPrintLabel($application->ref);
-					print ' '.dol_print_date($application->datef, 'day', 'tzserver').' — '.price($application->amount);
-					print ' '.dolGetBadge($langs->trans($application->at_cutoff ? 'DepositControlAppliedAtCutoff' : 'DepositControlNotAppliedAtCutoff'), '', $application->at_cutoff ? 'info' : 'warning');
+					print '<div class="nowraponall jpsun-deposit-application" data-tooltip-url="'.$tooltipurl.'application&amp;deposit_id='.(int) $line->rowid
+						.'&amp;invoice_id='.$invoice->id.'&amp;cutoff='.(int) $date_cutoff.'">';
+					print $user->hasRight('facture', 'lire') ? $invoice->getNomUrl(0, '', 0, 0, '', 1) : '<span tabindex="0">'.dolPrintLabel($application->ref).'</span>';
 					print '</div>';
 				}
 				if (!$line->applications) {
@@ -359,13 +440,7 @@ foreach ($report->lines as $line) {
 					$orderobject->ref = $order->ref;
 					$orderobject->status = (int) $order->fk_statut;
 					$orderobject->statut = (int) $order->fk_statut;
-					print '<div class="nowraponall">'.$orderobject->getNomUrl(1, '', 0, 0, 1).' '.$orderobject->getLibStatut(5).'</div>';
-					if ($order->date_livraison) {
-						print '<div>'.$langs->trans('DateDeliveryPlanned').': '.dol_print_date($order->date_livraison, 'day', 'tzserver').'</div>';
-					}
-					if ($order->date_cloture) {
-						print '<div>'.$langs->trans('DateClosing').': '.dol_print_date($order->date_cloture, 'day', 'tzserver').'</div>';
-					}
+					print '<div class="nowraponall">'.$orderobject->getNomUrl().'</div>';
 				}
 				if (!$line->orders) {
 					print '<span class="opacitymedium">'.$langs->trans('DepositControlNoOrder').'</span>';
@@ -378,7 +453,7 @@ foreach ($report->lines as $line) {
 		print '</td>';
 	}
 	if (!$conf->main_checkbox_left_column) {
-		print '<td></td>';
+		print '<td class="center">'.$selection.'</td>';
 	}
 	print '</tr>';
 }
@@ -388,6 +463,10 @@ if (!$report->lines) {
 	print '<tr class="liste_total"><td colspan="'.$colspan.'" class="right">'.$langs->trans('DepositControlPageTotal', price($report->totals['received']), price($report->totals['applied']), price($report->totals['remaining'])).'</td></tr>';
 }
 print '</table></div></form>';
+
+if (!empty($conf->use_javascript_ajax)) {
+	print '<script nonce="'.getNonce().'" src="'.dol_buildpath('/jpsun/js/customerdeposits.js', 1).'"></script>';
+}
 
 llxFooter();
 $db->close();
