@@ -52,6 +52,8 @@ jobs:
       - name: Lint new entry points
         run: |
           php -l jpsun/customerdeposits.php
+          php -l jpsun/ajax/customerdeposits.php
+          php -l jpsun/class/jpsuncustomerdepositassociation.class.php
           php -l jpsun/class/jpsuncustomerdepositreport.class.php
           php -l jpsun/class/jpsuncustomerdepositcompatibility.class.php
           php -l jpsun/class/actions_jpsun.class.php
