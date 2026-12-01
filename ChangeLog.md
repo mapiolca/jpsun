@@ -11,6 +11,7 @@
 - Projets non soldés : colonne Environnement après les colonnes métier, commandes de liste placées selon la préférence Dolibarr et un seul bouton CSV visible.
 - Projets non soldés : état du projet en badge et filtre multisélection Brouillon, Ouvert et Clôturé. Les projets ouverts sont présélectionnés.
 - Le menu Contrôle des acomptes clients apparaît dans la rubrique Rapports et sur le rapport lui-même.
+- À l’activation ou à la réactivation après mise à jour, les références enregistrées aux anciens widgets de puissance crête sont retirées dans l’entité courante. Le graphique de chiffre d’affaires par catégorie reste disponible.
 
 ## 1.26.1 (24/11/2026)
 
