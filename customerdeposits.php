@@ -184,6 +184,10 @@ $confirmurl = dol_buildpath('/jpsun/customerdeposits.php', 1).'?'.ltrim($param, 
 $associationselection = array('lines' => array(), 'targets' => array(), 'error' => '');
 $selecteddeposits = array();
 $associationtarget = GETPOST('association_target', 'aZ09');
+$associationline = GETPOSTINT('association_line');
+$choosingline = GETPOSTINT('association_pick_line') === 1;
+$historicalLines = array();
+$historical = $associationtype === 'facture' && strpos($associationtarget, 'facturehistory_') === 0;
 if ($preparingassociation || ($confirmingassociation && GETPOST('confirm', 'aZ') === 'yes')) {
 	if ($reshook < 0) {
 		accessforbidden();
@@ -200,11 +204,10 @@ if ($preparingassociation || ($confirmingassociation && GETPOST('confirm', 'aZ')
 		$selecteddeposits = array();
 	} elseif (!$selecteddeposits || min($selecteddeposits) <= 0) {
 		$error = 'DepositControlSelectDeposits';
-	} elseif ($confirmingassociation && strpos($associationtarget, $associationtype.'_') !== 0
-		&& !($associationtype === 'facture' && strpos($associationtarget, 'facturehistory_') === 0)) {
+	} elseif ($confirmingassociation && strpos($associationtarget, $associationtype.'_') !== 0 && !$historical) {
 		$error = 'DepositControlInvalidAssociation';
-	} elseif ($confirmingassociation) {
-		$error = $association->associate($user, $selecteddeposits, $associationtarget, $date_cutoff);
+	} elseif ($confirmingassociation && (!$historical || $choosingline)) {
+		$error = $association->associate($user, $selecteddeposits, $associationtarget, $date_cutoff, $associationline);
 		if ($error === '') {
 			setEventMessages($langs->trans('DepositControlAssociationSaved'), null, 'mesgs');
 			header('Location: '.$confirmurl, true, 303);
@@ -213,6 +216,16 @@ if ($preparingassociation || ($confirmingassociation && GETPOST('confirm', 'aZ')
 	}
 	if ($selecteddeposits && min($selecteddeposits) > 0) {
 		$associationselection = $association->getSelection($user, $selecteddeposits, $associationtype, $date_cutoff);
+	}
+	if ($confirmingassociation && $historical && in_array($error, array('', 'DepositControlHistoryLineMismatch', 'DepositControlSelectHistoryLine'), true)) {
+		if (!isset($associationselection['targets'][$associationtarget])) {
+			$error = $associationselection['error'] ?: 'DepositControlInvalidAssociation';
+		} else {
+			$historicalLines = $association->getHistoricalLines((int) substr($associationtarget, strlen('facturehistory_')));
+			if (!$historicalLines) {
+				$error = 'DepositControlHistoryNoLine';
+			}
+		}
 	}
 	$error = $error ?: $associationselection['error'];
 	if ($error !== '') {
@@ -249,15 +262,26 @@ if ($associationselection['targets']) {
 			$label = strpos($key, 'facturehistory_') === 0 ? 'DepositControlHistoricalMatch' : 'DepositControlApplyCredit';
 			$targetoptions[$key] = $ref.' — '.$langs->transnoentities($label);
 		}
-		$selectiontext .= '<div class="opacitymedium">'.$langs->trans('DepositControlHistoricalHelp').'</div>';
+	}
+	if ($historicalLines) {
+		$modaltitle = $langs->transnoentities('DepositControlHistoricalMatch');
+		$selectiontext .= ' — '.dol_escape_htmltag($associationselection['targets'][$associationtarget]);
+		$selectiontext .= '<div class="opacitymedium">'.$langs->trans('DepositControlHistorySelectHelp').'</div>';
 	}
 	$formquestion = array(
 		'text' => $selectiontext,
 		array('type' => 'hidden', 'name' => 'association_deposits', 'value' => implode(',', $selecteddeposits)),
 		array('type' => 'hidden', 'name' => 'association_type', 'value' => $associationtype),
-		array('type' => 'select', 'name' => 'association_target', 'label' => $targetlabel, 'values' => $targetoptions,
-			'default' => $associationtarget, 'morecss' => 'minwidth200 maxwidth300'),
 	);
+	if ($historicalLines) {
+		$formquestion[] = array('type' => 'hidden', 'name' => 'association_target', 'value' => $associationtarget);
+		$formquestion[] = array('type' => 'hidden', 'name' => 'association_pick_line', 'value' => 1);
+		$formquestion[] = array('type' => 'select', 'name' => 'association_line', 'label' => $langs->trans('Line'),
+			'values' => $historicalLines, 'default' => -1, 'morecss' => 'minwidth200 maxwidth300');
+	} else {
+		$formquestion[] = array('type' => 'select', 'name' => 'association_target', 'label' => $targetlabel, 'values' => $targetoptions,
+			'default' => $associationtarget, 'morecss' => 'minwidth200 maxwidth300');
+	}
 	print $form->formconfirm($confirmurl, $modaltitle, '', 'confirm_deposit_association', $formquestion, 'yes', 1, 0, 500, 0, 'Confirm', 'Cancel');
 }
 

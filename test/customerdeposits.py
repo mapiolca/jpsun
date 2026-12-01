@@ -250,7 +250,11 @@ class DepositControlTest(unittest.TestCase):
         self.assertEqual(row['applications'][0]['historical'], 1)
         self.assertIsNone(row['applications'][0]['amount'])
         self.assertFalse(row['applications'][0]['at_cutoff'])
-        self.assertEqual(self.run_worker(**options)['error'], 'DepositControlAlreadyLinkedInvoice')
+        linked = self.run_worker(**options)
+        self.assertEqual(linked['error'], '')
+        self.assertEqual(linked['targets'], {'facturehistory_11': 'INV2'})
+        missing_line = self.run_worker(**options, target='facturehistory_11')
+        self.assertEqual(missing_line, {'error': 'DepositControlSelectHistoryLine', 'transactions': []})
         page = dict(mode='page', page_path=str(self.page_module / 'ajax/customerdeposits.php'))
         get = dict(deposit_tooltip='application', deposit_id='4', invoice_id='11', cutoff='1796083200')
         tooltip = self.run_worker(**page, get=get)
@@ -258,6 +262,19 @@ class DepositControlTest(unittest.TestCase):
         self.assertNotIn('Applied amount', tooltip['html'])
         self.db.execute('UPDATE fixture_facture SET entity=2 WHERE rowid=11')
         self.assertEqual(self.run_worker(**page, get=get)['status'], 404)
+
+    def test_native_consumption_supersedes_documentary_match_and_blocks_reuse(self):
+        self.db.execute("INSERT INTO fixture_element_element VALUES(10,4,'facture','facture')")
+        self.db.execute("INSERT INTO fixture_facturedet VALUES(104,10)")
+        self.db.execute("INSERT INTO fixture_societe_remise_except VALUES(4,100,104,NULL,0,1)")
+        row = self.run_worker(filter={'applications': 'INV1'})['lines']['4']
+        self.assertEqual(row['applied'], 100)
+        self.assertEqual(row['calculation']['received'], 0)
+        self.assertEqual(len(row['applications']), 1)
+        self.assertEqual(row['applications'][0]['amount'], 100)
+        self.assertTrue(row['applications'][0]['at_cutoff'])
+        selection = self.run_worker(mode='association_selection', deposit_ids=[4], type='facture')
+        self.assertEqual(selection['error'], 'DepositControlAlreadyConsumed')
 
     def test_native_page_number_is_one_based_and_preserves_filters(self):
         page = dict(mode='page', page_path=str(self.page_module / 'customerdeposits.php'))

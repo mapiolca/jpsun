@@ -2,6 +2,7 @@
 /* Copyright (C) 2026 Pierre Ardoin <developpeur@lesmetiersdubatiment.fr> */
 
 require_once __DIR__.'/jpsuncustomerdepositreport.class.php';
+require_once DOL_DOCUMENT_ROOT.'/core/class/discount.class.php';
 
 /**
  * Associate deposits through native links or apply existing converted deposit credits.
@@ -47,7 +48,7 @@ class JpsunCustomerDepositAssociation
 				if ($table === 'commande' || ($line->calculation['status'] === 'DepositControlOutstanding' && (int) $target->fk_statut === Facture::STATUS_DRAFT)) {
 					$targets[$table][$table.'_'.(int) $target->rowid] = $target->ref;
 				}
-				if ($table === 'facture') {
+				if ($table === 'facture' && in_array((int) $target->fk_statut, array(Facture::STATUS_DRAFT, Facture::STATUS_VALIDATED, Facture::STATUS_CLOSED), true)) {
 					$targets['facturehistory']['facturehistory_'.(int) $target->rowid] = $target->ref;
 				}
 			}
@@ -116,22 +117,21 @@ class JpsunCustomerDepositAssociation
 				return $selection;
 			}
 		}
+		$linkedInvoices = array();
 		if ($type === 'facture') {
-			$sql = "SELECT 1 FROM ".$this->db->prefix()."element_element AS ee";
+			$sql = "SELECT target.rowid FROM ".$this->db->prefix()."element_element AS ee";
 			$sql .= ' INNER JOIN '.$this->db->prefix().'facture AS source ON source.rowid = ee.fk_target';
 			$sql .= JpsunCustomerDepositReport::historicalInvoiceJoin($this->db->prefix());
 			$sql .= " WHERE ee.fk_target IN (".$ids.") AND source.entity = ".$entity;
-			$resql = $this->db->query($sql.$this->db->plimit(1));
+			$resql = $this->db->query($sql);
 			if (!$resql) {
 				$selection['error'] = 'Error';
 				return $selection;
 			}
-			$alreadyassociated = $this->db->fetch_object($resql);
-			$this->db->free($resql);
-			if ($alreadyassociated) {
-				$selection['error'] = 'DepositControlAlreadyLinkedInvoice';
-				return $selection;
+			while (is_object($linked = $this->db->fetch_object($resql))) {
+				$linkedInvoices['facturehistory_'.(int) $linked->rowid] = true;
 			}
+			$this->db->free($resql);
 		}
 
 		$first = reset($selection['lines']);
@@ -146,7 +146,14 @@ class JpsunCustomerDepositAssociation
 		$targets = $this->getTargets($user, $first, $cutoff);
 		$selection['targets'] = $targets[$type] ?? array();
 		if ($type === 'facture') {
-			$selection['targets'] = ($canapply ? $selection['targets'] : array()) + ($targets['facturehistory'] ?? array());
+			$historicalTargets = count($depositids) === 1 ? ($targets['facturehistory'] ?? array()) : array();
+			if ($linkedInvoices) {
+				// Complete an older documentary match only on its recorded invoice.
+				$selection['targets'] = array_intersect_key($historicalTargets, $linkedInvoices);
+				$selection['error'] = $selection['targets'] ? '' : 'DepositControlAlreadyLinkedInvoice';
+				return $selection;
+			}
+			$selection['targets'] = ($canapply ? $selection['targets'] : array()) + $historicalTargets;
 		}
 		$selection['error'] = $selection['targets'] ? '' : 'DepositControlNoAssociationTarget';
 		return $selection;
@@ -157,9 +164,10 @@ class JpsunCustomerDepositAssociation
 	 * @param list<int> $depositids Source deposits
 	 * @param string $target Selected target
 	 * @param int $cutoff Report cutoff
+	 * @param int $lineid Existing invoice line for a historical application
 	 * @return string Empty on success, otherwise a translation key
 	 */
-	public function associate($user, $depositids, $target, $cutoff)
+	public function associate($user, $depositids, $target, $cutoff, $lineid = 0)
 	{
 		global $conf;
 
@@ -170,6 +178,9 @@ class JpsunCustomerDepositAssociation
 		$historical = $parts[1] === 'facturehistory';
 		$type = $historical ? 'facture' : $parts[1];
 		$targetid = (int) $parts[2];
+		if ($historical && (count($depositids) !== 1 || $lineid <= 0)) {
+			return 'DepositControlSelectHistoryLine';
+		}
 		if ($type === 'commande' && (!isModEnabled('order') || !$user->hasRight('commande', 'lire') || !$user->hasRight('commande', 'creer'))) {
 			return 'NotEnoughPermissions';
 		}
@@ -205,17 +216,155 @@ class JpsunCustomerDepositAssociation
 				$this->db->rollback();
 				return 'Error';
 			}
-			$result = ($type === 'commande' || $historical) ? $deposit->add_object_linked($type, $targetid, $user)
+			if ($historical) {
+				$result = $this->consumeHistoricalCredit($user, $deposit, $targetid, $lineid);
+				if ($result !== '') {
+					$this->db->rollback();
+					return $result;
+				}
+				continue;
+			}
+			$result = $type === 'commande' ? $deposit->add_object_linked($type, $targetid, $user)
 				: $this->applyAvailableCredit($deposit, $targetid, $entity, $line, $user);
 			if ($result <= 0) {
 				$this->db->rollback();
-				return $type === 'facture' && !$historical && $result === 0 ? 'DepositControlUnavailableCredit' : 'Error';
+				return $type === 'facture' && $result === 0 ? 'DepositControlUnavailableCredit' : 'Error';
 			}
 		}
 		if (!$this->db->commit()) {
 			$this->db->rollback();
 			return 'Error';
 		}
+		return '';
+	}
+
+	/**
+	 * @param int $invoiceid Invoice already checked against the selected deposit
+	 * @return array<int,string> Candidate lines carrying an existing reduction
+	 */
+	public function getHistoricalLines($invoiceid)
+	{
+		global $langs;
+		$invoice = new Facture($this->db);
+		$options = array();
+		if ($invoice->fetch($invoiceid) > 0) {
+			foreach ($invoice->lines as $line) {
+				if ($line instanceof FactureLigne && (float) $line->total_ttc < 0 && empty($line->fk_remise_except)) {
+					$label = trim(dol_string_nohtmltag($line->desc ?: $line->label));
+					$options[$line->id] = $langs->transnoentities('Line').' '.$line->rang.' — '.dol_trunc($label, 60).' — '.price($line->total_ttc);
+				}
+			}
+		}
+		return $options;
+	}
+
+	/**
+	 * Link an existing reduction using the two native references used by Facture::insert_discount().
+	 * @param User $user Actor
+	 * @param Facture $deposit Scoped source
+	 * @param int $invoiceid Scoped invoice
+	 * @param int $lineid Selected line
+	 * @return string Empty on success or a translation key
+	 */
+	private function consumeHistoricalCredit($user, $deposit, $invoiceid, $lineid)
+	{
+		global $conf;
+		$sql = 'SELECT rowid FROM '.$this->db->prefix().'facturedet WHERE rowid = '.$lineid.' AND fk_facture = '.$invoiceid.' FOR UPDATE';
+		$resql = $this->db->query($sql);
+		if (!$resql) {
+			return 'Error';
+		}
+		$locked = $this->db->fetch_object($resql);
+		$this->db->free($resql);
+		$line = new FactureLigne($this->db);
+		$invoice = new Facture($this->db);
+		if (!$locked || $line->fetch($lineid) <= 0 || !empty($line->fk_remise_except) || $invoice->fetch($invoiceid) <= 0
+			|| (float) $line->total_ttc >= 0
+			|| (!empty($invoice->multicurrency_code) && $invoice->multicurrency_code !== $conf->currency)
+			|| (!empty($deposit->multicurrency_code) && $deposit->multicurrency_code !== $conf->currency)) {
+			return 'DepositControlHistoryLineMismatch';
+		}
+
+		$sql = 'SELECT rowid, fk_soc, fk_facture, fk_facture_line FROM '.$this->db->prefix().'societe_remise_except';
+		$sql .= ' WHERE discount_type = 0 AND entity = '.((int) $conf->entity);
+		$sql .= ' AND (fk_facture_source = '.((int) $deposit->id).' OR fk_facture_line = '.$lineid.') FOR UPDATE';
+		$resql = $this->db->query($sql);
+		if (!$resql) {
+			return 'Error';
+		}
+		$count = $this->db->num_rows($resql);
+		$existing = $this->db->fetch_object($resql);
+		$this->db->free($resql);
+		if ($existing && (!empty($existing->fk_facture) || !empty($existing->fk_facture_line))) {
+			return 'DepositControlAlreadyConsumed';
+		}
+		if ($count > 1 || ($existing && (int) $existing->fk_soc !== (int) $deposit->socid)) {
+			return 'DepositControlHistorySingleCredit';
+		}
+		$credit = new DiscountAbsolute($this->db);
+		if ($existing) {
+			if ($credit->fetch((int) $existing->rowid) <= 0) {
+				return 'Error';
+			}
+		} else {
+			$error = $this->prepareHistoricalCredit($deposit, $credit);
+			if ($error !== '') {
+				return $error;
+			}
+		}
+		if (strpos((string) $credit->description, '(DEPOSIT)') !== 0
+			|| (float) $line->total_localtax1 !== 0.0 || (float) $line->total_localtax2 !== 0.0
+			|| (float) $credit->tva_tx !== (float) $line->tva_tx
+			|| (string) $credit->vat_src_code !== (string) $line->vat_src_code
+			|| (float) price2num($credit->amount_ht + $line->total_ht, 'MT') !== 0.0
+			|| (float) price2num($credit->amount_tva + $line->total_tva, 'MT') !== 0.0
+			|| (float) price2num($credit->amount_ttc + $line->total_ttc, 'MT') !== 0.0) {
+			return 'DepositControlHistoryLineMismatch';
+		}
+		// The existing invoice line proves the application, not the receipt of a payment.
+		if ((!$existing && $credit->create($user) <= 0)
+			|| $line->setValueFrom('fk_remise_except', $credit->id, '', $lineid, 'int', '', $user, '', '') < 0
+			|| $credit->link_to_invoice($lineid, 0) <= 0) {
+			return 'Error';
+		}
+		return '';
+	}
+
+	/**
+	 * Prepare one native credit for the historical application.
+	 * @param Facture $deposit Scoped source deposit
+	 * @param DiscountAbsolute $credit New native credit
+	 * @return string Empty on success or a translation key
+	 */
+	private function prepareHistoricalCredit($deposit, $credit)
+	{
+		if (!in_array((int) $deposit->status, array(Facture::STATUS_VALIDATED, Facture::STATUS_CLOSED), true)
+			|| (float) price2num($deposit->total_ttc, 'MT') <= 0
+			|| (float) $deposit->total_localtax1 !== 0.0 || (float) $deposit->total_localtax2 !== 0.0) {
+			return 'DepositControlUnavailableCredit';
+		}
+		$vat = array();
+		foreach ($deposit->lines as $line) {
+			if ((int) $line->product_type >= 9 || (float) $line->total_ht === 0.0) {
+				continue;
+			}
+			$vat[(string) $line->tva_tx.'|'.(string) $line->vat_src_code] = $line;
+		}
+		if (count($vat) !== 1) {
+			return 'DepositControlHistorySingleCredit';
+		}
+		$group = reset($vat);
+		$credit->description = '(DEPOSIT)';
+		$credit->socid = $credit->fk_soc = $deposit->socid;
+		$credit->fk_facture_source = $deposit->id;
+		$credit->vat_src_code = (string) $group->vat_src_code;
+		$credit->tva_tx = $group->tva_tx;
+		$credit->amount_ht = $credit->total_ht = $deposit->total_ht;
+		$credit->amount_tva = $credit->total_tva = $deposit->total_tva;
+		$credit->amount_ttc = $credit->total_ttc = $deposit->total_ttc;
+		$credit->multicurrency_amount_ht = $credit->multicurrency_total_ht = $deposit->multicurrency_total_ht;
+		$credit->multicurrency_amount_tva = $credit->multicurrency_total_tva = $deposit->multicurrency_total_tva;
+		$credit->multicurrency_amount_ttc = $credit->multicurrency_total_ttc = $deposit->multicurrency_total_ttc;
 		return '';
 	}
 
