@@ -1,5 +1,18 @@
 # JPSUN - Notes de versions (ChangeLog)
 
+## 1.27.0 (01/12/2026)
+
+- Contrôle des acomptes clients : acomptes émis sans encaissement inclus, état « Non encaissé » filtrable et filtres de dates vides au premier affichage.
+- Références avec pictogrammes pour les commandes et factures consommatrices, mention « Aucune » si la liste est vide et pagination native. Les infobulles donnent la légende des états et le détail des imputations à la date d’arrêté.
+- Actions de masse et modale natives pour associer un ou plusieurs acomptes à une commande ou imputer leurs crédits Dolibarr sur une facture brouillon du même client et de la même entité. Un lien avec une commande permet encore l’imputation sur facture. Un acompte déjà imputé ou une seconde liaison à une commande bloque le lot.
+- Reconstitution de la consommation d’un acompte sur une ligne négative existante d’une facture du tiers, y compris validée ou soldée. Si nécessaire, création du crédit natif Dolibarr et imputation dans la même transaction, sans recalcul de la facture ni création de paiement.
+- Le choix de la ligne historique tient compte du montant HT, permet de compléter une liaison vers le crédit du même acompte ou vers un crédit disparu et indique pourquoi une ligne est bloquée.
+- Rattachement à l’acompte d’un crédit historique déjà consommé dont le motif identifie précisément l’acompte. Le rapport exploite ensuite la consommation existante.
+- Projets non soldés : colonne Environnement après les colonnes métier, commandes de liste placées selon la préférence Dolibarr et un seul bouton CSV visible.
+- Projets non soldés : état du projet en badge et filtre multisélection Brouillon, Ouvert et Clôturé. Les projets ouverts sont présélectionnés.
+- Le menu Contrôle des acomptes clients apparaît dans la rubrique Rapports et sur le rapport lui-même.
+- À l’activation ou à la réactivation après mise à jour, les références enregistrées aux anciens widgets de puissance crête sont retirées dans l’entité courante. Le graphique de chiffre d’affaires par catégorie reste disponible.
+
 ## 1.26.1 (24/11/2026)
 
 - Modèle de facture JPSUN : espacement régulier des champs de l’en-tête et des références liées, y compris sur plusieurs lignes. Les libellés « Émetteur » et « Adressé à », les cadres et le début du tableau descendent ensemble quand l’en-tête s’allonge.

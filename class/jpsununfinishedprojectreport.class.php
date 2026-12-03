@@ -26,7 +26,8 @@ require_once DOL_DOCUMENT_ROOT.'/product/class/product.class.php';
  *     project_ref?: string,
  *     project_title?: string,
  *     thirdparty?: string,
- *     entities?: list<int>
+ *     entities?: list<int>,
+ *     statuses?: list<int>
  * }
  * @phpstan-type UnfinishedProjectReportRow array{
  *     project_id: int,
@@ -34,6 +35,7 @@ require_once DOL_DOCUMENT_ROOT.'/product/class/product.class.php';
  *     project_ref: string,
  *     project_title: string,
  *     project_public: int,
+ *     project_status: int,
  *     thirdparty_id: int,
  *     thirdparty_name: string,
  *     thirdparty_name_alias: string,
@@ -53,6 +55,7 @@ require_once DOL_DOCUMENT_ROOT.'/product/class/product.class.php';
  */
 class JpsunUnfinishedProjectReport
 {
+	public const PROJECT_STATUSES = array(Project::STATUS_DRAFT, Project::STATUS_VALIDATED, Project::STATUS_CLOSED);
 	/** @var DoliDB */
 	public $db;
 
@@ -209,6 +212,7 @@ class JpsunUnfinishedProjectReport
 				'project_ref' => (string) $obj->project_ref,
 				'project_title' => (string) $obj->project_title,
 				'project_public' => (int) $obj->project_public,
+				'project_status' => (int) $obj->project_status,
 				'thirdparty_id' => (int) $obj->thirdparty_id,
 				'thirdparty_name' => (string) $obj->thirdparty_name,
 				'thirdparty_name_alias' => (string) $obj->thirdparty_name_alias,
@@ -254,7 +258,7 @@ class JpsunUnfinishedProjectReport
 		));
 		$invoiceStatuses = implode(',', array(Facture::STATUS_VALIDATED, Facture::STATUS_CLOSED));
 
-		$sql = "SELECT p.rowid AS project_id, p.entity, p.ref AS project_ref, p.title AS project_title, p.public AS project_public,";
+		$sql = "SELECT p.rowid AS project_id, p.entity, p.ref AS project_ref, p.title AS project_title, p.public AS project_public, p.fk_statut AS project_status,";
 		$sql .= " p.fk_soc AS thirdparty_id, COALESCE(s.nom, '') AS thirdparty_name, COALESCE(s.name_alias, '') AS thirdparty_name_alias,";
 		$sql .= " orders.order_count, orders.orders_ht,";
 		$sql .= " COALESCE(invoices.deposits_ht, 0) AS deposits_ht, COALESCE(invoices.invoices_ht, 0) AS invoices_ht,";
@@ -334,7 +338,9 @@ class JpsunUnfinishedProjectReport
 		$sql .= ") AS spent_time ON spent_time.fk_projet = p.rowid";
 
 		$sql .= " WHERE p.entity IN (".getEntity('project').")";
-		$sql .= " AND p.fk_statut = ".Project::STATUS_VALIDATED;
+		$requestedStatuses = $filters['statuses'] ?? array(Project::STATUS_VALIDATED);
+		$statuses = array_intersect(self::PROJECT_STATUSES, $requestedStatuses ?: self::PROJECT_STATUSES);
+		$sql .= " AND p.fk_statut IN (".($statuses ? $this->db->sanitize(implode(',', $statuses)) : '-1').")";
 
 		if (empty($user->admin) && !$user->hasRight('projet', 'all', 'lire')) {
 			$projectStatic = new Project($this->db);
@@ -437,7 +443,7 @@ class JpsunUnfinishedProjectReport
 	private function sortRows(&$rows, $sortfield, $sortorder)
 	{
 		$allowedFields = array(
-			'entity', 'project_ref', 'project_title', 'thirdparty_name', 'orders_ht', 'deposits_ht',
+			'entity', 'project_ref', 'project_title', 'thirdparty_name', 'project_status', 'orders_ht', 'deposits_ht',
 			'invoices_ht', 'remaining_ht', 'supplier_invoices_ht', 'expenses_paid_ht',
 			'miscellaneous_purchases', 'time_spent_ht', 'shipments_valued',
 		);

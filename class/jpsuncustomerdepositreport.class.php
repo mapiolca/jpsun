@@ -23,6 +23,8 @@ require_once __DIR__.'/jpsuncustomerdepositcompatibility.class.php';
  */
 class JpsunCustomerDepositReport
 {
+	public const CONSUMING_INVOICE_TYPES = Facture::TYPE_STANDARD.','.Facture::TYPE_REPLACEMENT.','.Facture::TYPE_SITUATION;
+	public const CONTROL_STATUSES = array('DepositControlUnpaid', 'DepositControlOutstanding', 'DepositControlCleared', 'DepositControlInconsistent');
 
 	/** @var DoliDB Database handler */
 	public $db;
@@ -70,12 +72,14 @@ class JpsunCustomerDepositReport
 		if ($net < 0 || (float) price2num($credited - $invoiced, 'MT') > 0 || $net > $capacity
 			|| (float) price2num($applied - $available, 'MT') > 0 || $applied < 0) {
 			$status = 'DepositControlInconsistent';
+		} elseif ($received <= 0 && $capacity > 0) {
+			$status = 'DepositControlUnpaid';
 		}
 		return array('received' => $net, 'remaining' => $remaining, 'status' => $status);
 	}
 
 	/**
-	 * Fetch deposits received by the cutoff, with independent aggregates to avoid multiplication.
+	 * Fetch deposits issued by the cutoff, with independent aggregates to avoid multiplication.
 	 * Accounting reports stay in the source entity, like the native sales journal.
 	 *
 	 * @param User $user Actor whose native accounting and commercial access is enforced
@@ -103,6 +107,11 @@ class JpsunCustomerDepositReport
 		}
 		$textfilters = array();
 		$datefilters = array();
+		$depositid = $filter['deposit_id'] ?? 0;
+		if (!is_int($depositid) || $depositid < 0) {
+			$this->error = $langs->trans('ErrorWrongValueForParameterX', 'deposit_id');
+			return -1;
+		}
 		foreach (array('ref', 'thirdparty', 'status', 'control_status', 'invoiced', 'received', 'refunds', 'credited', 'applied', 'remaining', 'applications', 'orders') as $key) {
 			$value = $filter[$key] ?? '';
 			if (!is_string($value)) {
@@ -128,7 +137,7 @@ class JpsunCustomerDepositReport
 			}
 		}
 		if (isset($filter['control_status']) && $filter['control_status'] !== ''
-			&& !in_array($filter['control_status'], array('DepositControlOutstanding', 'DepositControlCleared', 'DepositControlInconsistent'), true)) {
+			&& !in_array($filter['control_status'], self::CONTROL_STATUSES, true)) {
 			$this->error = $langs->trans('ErrorWrongValueForParameterX', 'control_status');
 			return -1;
 		}
@@ -139,6 +148,7 @@ class JpsunCustomerDepositReport
 		}
 		$cutoff = $this->db->idate(dol_get_last_hour($date_cutoff));
 		$entities = getEntity('invoice', 0);
+		$sourceidcondition = $depositid > 0 ? ' AND source.rowid = '.$depositid : '';
 		// Native refunds are negative payments on either the deposit or its credit notes.
 		$sqlpayments = 'SELECT source.rowid AS fk_facture, SUM(CASE WHEN paid.type = '.Facture::TYPE_DEPOSIT.' AND pf.amount > 0 THEN pf.amount ELSE 0 END) AS receipts,';
 		$sqlpayments .= ' SUM(CASE WHEN pf.amount < 0 THEN -pf.amount ELSE 0 END) AS refunds, MAX(p.datep) AS last_payment';
@@ -152,7 +162,7 @@ class JpsunCustomerDepositReport
 		$sqlpayments .= ' AND (paid.type = '.Facture::TYPE_DEPOSIT.' OR (paid.type = '.Facture::TYPE_CREDIT_NOTE;
 		$sqlpayments .= ' AND paid.fk_statut IN ('.Facture::STATUS_VALIDATED.','.Facture::STATUS_CLOSED.')';
 		$sqlpayments .= " AND paid.datef <= '".$this->db->escape($cutoff)."' AND (paid.date_valid IS NULL OR paid.date_valid <= '".$this->db->escape($cutoff)."')))";
-		$sqlpayments .= ' GROUP BY source.rowid';
+		$sqlpayments .= $sourceidcondition.' GROUP BY source.rowid';
 
 		$sqlapplications = 'SELECT re.fk_facture_source, SUM(re.amount_ttc) AS applied';
 		$sqlapplications .= ' FROM '.$this->db->prefix().'societe_remise_except AS re';
@@ -164,7 +174,7 @@ class JpsunCustomerDepositReport
 		$sqlapplications .= ' AND usedinvoice.fk_statut IN ('.Facture::STATUS_VALIDATED.','.Facture::STATUS_CLOSED.')';
 		$sqlapplications .= " AND usedinvoice.datef <= '".$this->db->escape($cutoff)."'";
 		$sqlapplications .= " AND (usedinvoice.date_valid IS NULL OR usedinvoice.date_valid <= '".$this->db->escape($cutoff)."')";
-		$sqlapplications .= ' GROUP BY re.fk_facture_source';
+		$sqlapplications .= $sourceidcondition.' GROUP BY re.fk_facture_source';
 
 		$sqlcredits = 'SELECT cn.fk_facture_source, SUM(ABS(cn.total_ttc)) AS credited';
 		$sqlcredits .= ' FROM '.$this->db->prefix().'facture AS cn';
@@ -173,23 +183,30 @@ class JpsunCustomerDepositReport
 		$sqlcredits .= ' AND cn.entity = source.entity AND cn.fk_soc = source.fk_soc';
 		$sqlcredits .= ' AND cn.fk_statut IN ('.Facture::STATUS_VALIDATED.','.Facture::STATUS_CLOSED.')';
 		$sqlcredits .= " AND cn.datef <= '".$this->db->escape($cutoff)."' AND (cn.date_valid IS NULL OR cn.date_valid <= '".$this->db->escape($cutoff)."')";
-		$sqlcredits .= ' GROUP BY cn.fk_facture_source';
+		$sqlcredits .= $sourceidcondition.' GROUP BY cn.fk_facture_source';
 
 		// Mirror calculate() at SQL filtering time, before counting or paginating.
 		// Exact arithmetic at the native monetary column scale avoids DOUBLE tie rounding.
 		$totalprecision = getDolGlobalInt('MAIN_MAX_DECIMALS_TOT');
-		$sqlnet = 'ROUND(CAST(pay.receipts AS DECIMAL(65,8)) - CAST(pay.refunds AS DECIMAL(65,8)), '.$totalprecision.')';
+		$receipts = 'COALESCE(pay.receipts, 0)';
+		$refunds = 'COALESCE(pay.refunds, 0)';
+		$sqlnet = 'ROUND(CAST('.$receipts.' AS DECIMAL(65,8)) - CAST('.$refunds.' AS DECIMAL(65,8)), '.$totalprecision.')';
 		$sqlcapacity = 'ROUND(GREATEST(0, CAST(f.total_ttc AS DECIMAL(65,8)) - CAST(COALESCE(credit.credited, 0) AS DECIMAL(65,8))), '.$totalprecision.')';
 		$sqlremaining = 'ROUND(GREATEST(0, LEAST(GREATEST(0, '.$sqlnet.'), '.$sqlcapacity.') - GREATEST(0, CAST(COALESCE(used.applied, 0) AS DECIMAL(65,8)))), '.$totalprecision.')';
 		$sqlfrom = ' FROM '.$this->db->prefix().'facture AS f';
 		$sqlfrom .= ' INNER JOIN '.$this->db->prefix().'societe AS s ON s.rowid = f.fk_soc';
-		$sqlfrom .= ' INNER JOIN ('.$sqlpayments.') AS pay ON pay.fk_facture = f.rowid';
+		$sqlfrom .= ' LEFT JOIN ('.$sqlpayments.') AS pay ON pay.fk_facture = f.rowid';
 		$sqlfrom .= ' LEFT JOIN ('.$sqlapplications.') AS used ON used.fk_facture_source = f.rowid';
 		$sqlfrom .= ' LEFT JOIN ('.$sqlcredits.') AS credit ON credit.fk_facture_source = f.rowid';
 		$sqlfrom .= ' WHERE f.entity IN ('.$this->db->sanitize($entities).') AND f.type = '.Facture::TYPE_DEPOSIT;
 		// Keep abandoned deposits for review instead of silently losing an outstanding receipt.
-		$sqlfrom .= " AND f.fk_statut > 0 AND f.datef <= '".$this->db->escape($cutoff)."' AND pay.receipts > 0";
+		$sqlfrom .= ' AND (f.fk_statut IN ('.Facture::STATUS_VALIDATED.','.Facture::STATUS_CLOSED.')';
+		$sqlfrom .= ' OR (f.fk_statut > '.Facture::STATUS_CLOSED.' AND '.$receipts.' > 0))';
+		$sqlfrom .= " AND f.datef <= '".$this->db->escape($cutoff)."'";
 		$sqlfrom .= " AND (f.date_valid IS NULL OR f.date_valid <= '".$this->db->escape($cutoff)."')";
+		if ($depositid > 0) {
+			$sqlfrom .= ' AND f.rowid = '.$depositid;
+		}
 		if (isset($filter['ref']) && $filter['ref'] !== '') {
 			$sqlfrom .= natural_search('f.ref', $filter['ref']);
 		}
@@ -208,7 +225,7 @@ class JpsunCustomerDepositReport
 		$amountfields = array(
 			'invoiced' => 'ROUND(CAST(f.total_ttc AS DECIMAL(65,8)), '.$totalprecision.')',
 			'received' => $sqlnet,
-			'refunds' => 'ROUND(CAST(pay.refunds AS DECIMAL(65,8)), '.$totalprecision.')',
+			'refunds' => 'ROUND(CAST('.$refunds.' AS DECIMAL(65,8)), '.$totalprecision.')',
 			'credited' => 'ROUND(CAST(COALESCE(credit.credited, 0) AS DECIMAL(65,8)), '.$totalprecision.')',
 			'applied' => 'ROUND(CAST(COALESCE(used.applied, 0) AS DECIMAL(65,8)), '.$totalprecision.')',
 			'remaining' => $sqlremaining,
@@ -245,12 +262,16 @@ class JpsunCustomerDepositReport
 			}
 		}
 		if (isset($filter['applications']) && $filter['applications'] !== '') {
-			$sqlfrom .= ' AND EXISTS (SELECT 1 FROM '.$this->db->prefix().'societe_remise_except AS re';
+			$sqlfrom .= ' AND (EXISTS (SELECT 1 FROM '.$this->db->prefix().'societe_remise_except AS re';
 			$sqlfrom .= ' LEFT JOIN '.$this->db->prefix().'facturedet AS usedline ON usedline.rowid = re.fk_facture_line';
 			$sqlfrom .= ' INNER JOIN '.$this->db->prefix().'facture AS target ON target.rowid = COALESCE(usedline.fk_facture, re.fk_facture)';
 			$sqlfrom .= ' WHERE re.fk_facture_source = f.rowid AND re.discount_type = 0';
 			$sqlfrom .= ' AND re.entity = f.entity AND target.entity = f.entity AND target.fk_soc = f.fk_soc';
 			$sqlfrom .= natural_search('target.ref', $filter['applications']).')';
+			$sqlfrom .= ' OR EXISTS (SELECT 1 FROM '.$this->db->prefix().'element_element AS ee';
+			$sqlfrom .= ' INNER JOIN '.$this->db->prefix().'facture AS source ON source.rowid = ee.fk_target';
+			$sqlfrom .= self::historicalInvoiceJoin($this->db->prefix());
+			$sqlfrom .= ' WHERE ee.fk_target = f.rowid'.natural_search('target.ref', $filter['applications']).'))';
 		}
 		if (isset($filter['orders']) && $filter['orders'] !== '') {
 			$sqlfrom .= ' AND EXISTS (SELECT 1 FROM '.$this->db->prefix().'element_element AS ee';
@@ -268,13 +289,15 @@ class JpsunCustomerDepositReport
 			$inconsistent .= ' OR ROUND(CAST(COALESCE(used.applied, 0) AS DECIMAL(65,8)) - '.$available.', '.$totalprecision.') > 0';
 			$inconsistent .= ' OR COALESCE(used.applied, 0) < 0 OR f.fk_statut > '.Facture::STATUS_CLOSED;
 			$inconsistent .= " OR COALESCE(CAST(f.date_valid AS CHAR), '') IN ('', '0')";
-			$status = "CASE WHEN (".$inconsistent.") THEN 'DepositControlInconsistent' WHEN ".$sqlremaining." > 0 THEN 'DepositControlOutstanding' ELSE 'DepositControlCleared' END";
+			$status = "CASE WHEN (".$inconsistent.") THEN 'DepositControlInconsistent'";
+			$status .= " WHEN ".$receipts." <= 0 AND ".$sqlcapacity." > 0 THEN 'DepositControlUnpaid'";
+			$status .= " WHEN ".$sqlremaining." > 0 THEN 'DepositControlOutstanding' ELSE 'DepositControlCleared' END";
 			$statuscolumn = ', ('.$status.') AS filter_status';
 			$columnconditions .= " AND deposits.filter_status = '".$this->db->escape($filter['control_status'])."'";
 		}
 		// Native numeric search sanitizes identifiers, so expose calculated values as real columns.
 		$columns = 'f.rowid, f.ref, f.type, f.datef, f.date_valid, f.fk_statut, f.total_ttc, f.fk_soc, s.nom AS thirdparty_name,';
-		$columns .= ' pay.receipts, pay.refunds, pay.last_payment, COALESCE(used.applied, 0) AS applied, COALESCE(credit.credited, 0) AS credited';
+		$columns .= ' '.$receipts.' AS receipts, '.$refunds.' AS refunds, pay.last_payment, COALESCE(used.applied, 0) AS applied, COALESCE(credit.credited, 0) AS credited';
 		foreach ($amountfields as $key => $expression) {
 			$columns .= ', ('.$expression.') AS filter_'.$key;
 		}
@@ -303,7 +326,7 @@ class JpsunCustomerDepositReport
 		}
 		while (is_object($line = $this->db->fetch_object($resql))) {
 			$line->datef = $this->db->jdate($line->datef);
-			$line->last_payment = $this->db->jdate($line->last_payment);
+			$line->last_payment = $line->last_payment === null ? '' : $this->db->jdate($line->last_payment);
 			$line->calculation = self::calculate((float) $line->total_ttc, (float) $line->receipts, (float) $line->refunds, (float) $line->credited, (float) $line->applied);
 			if ((int) $line->fk_statut > Facture::STATUS_CLOSED || empty($line->date_valid)) {
 				$line->calculation['status'] = 'DepositControlInconsistent';
@@ -329,7 +352,7 @@ class JpsunCustomerDepositReport
 	}
 
 	/**
-	 * Batch-load applications (including later/draft ones) and directly linked orders.
+	 * Batch-load applications, historical invoice links and directly linked orders.
 	 * Current links are evidence, not an immutable history of deletions or status changes.
 	 *
 	 * @param int $date_cutoff Cutoff timestamp
@@ -339,7 +362,7 @@ class JpsunCustomerDepositReport
 	private function fetchEvidence($date_cutoff, $withorders)
 	{
 		$ids = implode(',', array_keys($this->lines));
-		$sql = 'SELECT re.fk_facture_source, target.rowid, target.ref, target.type, target.datef, target.date_valid, target.fk_statut, SUM(re.amount_ttc) AS amount';
+		$sql = 'SELECT re.fk_facture_source, target.rowid AS rowid, target.ref, target.type, target.datef AS datef, target.date_valid, target.fk_statut, SUM(re.amount_ttc) AS amount, 0 AS historical';
 		$sql .= ' FROM '.$this->db->prefix().'societe_remise_except AS re';
 		$sql .= ' LEFT JOIN '.$this->db->prefix().'facturedet AS usedline ON usedline.rowid = re.fk_facture_line';
 		$sql .= ' INNER JOIN '.$this->db->prefix().'facture AS target ON target.rowid = COALESCE(usedline.fk_facture, re.fk_facture)';
@@ -347,16 +370,28 @@ class JpsunCustomerDepositReport
 		$sql .= ' WHERE re.fk_facture_source IN ('.$this->db->sanitize($ids).') AND re.discount_type = 0';
 		$sql .= ' AND re.entity = source.entity AND target.entity = source.entity AND target.fk_soc = source.fk_soc';
 		$sql .= ' GROUP BY re.fk_facture_source, target.rowid, target.ref, target.type, target.datef, target.date_valid, target.fk_statut';
-		$sql .= $this->db->order('target.datef, target.rowid', 'ASC');
+		$sql .= ' UNION ALL SELECT DISTINCT ee.fk_target, target.rowid, target.ref, target.type, target.datef, target.date_valid, target.fk_statut, NULL, 1';
+		$sql .= ' FROM '.$this->db->prefix().'element_element AS ee';
+		$sql .= ' INNER JOIN '.$this->db->prefix().'facture AS source ON source.rowid = ee.fk_target';
+		$sql .= self::historicalInvoiceJoin($this->db->prefix());
+		$sql .= ' WHERE ee.fk_target IN ('.$this->db->sanitize($ids).')';
+		$sql = 'SELECT evidence.* FROM ('.$sql.') AS evidence ORDER BY evidence.datef ASC, evidence.rowid ASC, evidence.historical ASC';
 		$resql = $this->db->query($sql);
 		if (!$resql) {
 			$this->error = $this->db->lasterror();
 			return -1;
 		}
+		$linkedapplications = array();
 		while (is_object($application = $this->db->fetch_object($resql))) {
+			$depositid = (int) $application->fk_facture_source;
+			$invoiceid = (int) $application->rowid;
+			if (isset($linkedapplications[$depositid][$invoiceid])) {
+				continue;
+			}
+			$linkedapplications[$depositid][$invoiceid] = true;
 			$application->datef = $this->db->jdate($application->datef);
 			$validation = $this->db->jdate($application->date_valid);
-			$application->at_cutoff = in_array((int) $application->fk_statut, array(Facture::STATUS_VALIDATED, Facture::STATUS_CLOSED), true)
+			$application->at_cutoff = !(int) $application->historical && in_array((int) $application->fk_statut, array(Facture::STATUS_VALIDATED, Facture::STATUS_CLOSED), true)
 				&& $application->datef && $application->datef <= dol_get_last_hour($date_cutoff)
 				&& (!$validation || $validation <= dol_get_last_hour($date_cutoff));
 			if (isset($this->lines[(int) $application->fk_facture_source])) {
@@ -367,7 +402,7 @@ class JpsunCustomerDepositReport
 		if (!$withorders) {
 			return 1;
 		}
-		$sql = 'SELECT DISTINCT ee.fk_target, c.rowid, c.ref, c.fk_statut, c.date_commande, c.date_livraison, c.date_cloture';
+		$sql = 'SELECT DISTINCT ee.fk_target, c.rowid, c.ref, c.fk_statut';
 		$sql .= ' FROM '.$this->db->prefix().'element_element AS ee';
 		$sql .= ' INNER JOIN '.$this->db->prefix().'commande AS c ON c.rowid = ee.fk_source';
 		$sql .= ' INNER JOIN '.$this->db->prefix().'facture AS f ON f.rowid = ee.fk_target';
@@ -381,13 +416,25 @@ class JpsunCustomerDepositReport
 			return -1;
 		}
 		while (is_object($order = $this->db->fetch_object($resql))) {
-			$order->date_livraison = $this->db->jdate($order->date_livraison);
-			$order->date_cloture = $this->db->jdate($order->date_cloture);
 			if (isset($this->lines[(int) $order->fk_target])) {
 				$this->lines[(int) $order->fk_target]->orders[] = $order;
 			}
 		}
 		$this->db->free($resql);
 		return 1;
+	}
+
+	/**
+	 * Native link with the consuming invoice as link origin and the deposit as link target.
+	 *
+	 * @param string $prefix Database prefix
+	 * @return string SQL join using the existing ee and source aliases
+	 */
+	public static function historicalInvoiceJoin($prefix)
+	{
+		return ' INNER JOIN '.$prefix.'facture AS target ON target.rowid = ee.fk_source'
+			." AND ee.sourcetype = 'facture' AND ee.targettype = 'facture'"
+			.' AND target.entity = source.entity AND target.fk_soc = source.fk_soc'
+			.' AND target.type IN ('.self::CONSUMING_INVOICE_TYPES.')';
 	}
 }
