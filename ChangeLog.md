@@ -1,5 +1,9 @@
 # JPSUN - Notes de versions (ChangeLog)
 
+## 1.27.1 (17/12/2026)
+
+- Contrat JPSUN PRO : la couverture liste les sites dans l’ordre du contrat, avec des points de suspension si la liste dépasse le cadre. Les pages de suite de la liste des sites portent l’en-tête « Liste des sites ». Les conditions contractuelles commencent sur une nouvelle page après le dernier site.
+
 ## 1.27.0 (01/12/2026)
 
 - Contrôle des acomptes clients : acomptes émis sans encaissement inclus, état « Non encaissé » filtrable et filtres de dates vides au premier affichage.

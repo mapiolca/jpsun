@@ -11,7 +11,7 @@
 - 
 ### Version
 
-- Version : 1.27.0
+- Version : 1.27.1
 - PHP : 8.0+
 - Compatibilité : Dolibarr 20+
 

@@ -553,6 +553,7 @@ JpsunContractPrivateName=Private customer maintenance contract V3
 JpsunContratParticulierV3Description=JPSUN maintenance contract for private customers, version 3.
 JpsunContractStandardName=JPSUN standard contract
 StandardContractsTemplatebyJpsun=JPSUN standard contract template.
+JpsunContractSiteList=List of sites
 JpsunContractProName=JPSUN PRO maintenance contract
 JpsunContractProModelDescription=JPSUN maintenance contract for business customers.
 JpsunSoleilAquitainContractName=SOLEIL AQUITAIN contract
