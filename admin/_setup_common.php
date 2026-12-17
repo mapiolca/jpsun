@@ -9,6 +9,10 @@ if (!$res) {
 	$res = @include("../../../main.inc.php");
 }
 
+if (!$res) {
+	die('Include of main fails');
+}
+
 require_once DOL_DOCUMENT_ROOT.'/core/lib/admin.lib.php';
 require_once DOL_DOCUMENT_ROOT.'/core/class/html.form.class.php';
 require_once '../lib/jpsun.lib.php';
