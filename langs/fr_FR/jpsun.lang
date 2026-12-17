@@ -559,6 +559,7 @@ JpsunContractPrivateName=Contrat de maintenance particulier V3
 JpsunContratParticulierV3Description=Contrat de maintenance JPSUN pour les particuliers, version 3.
 JpsunContractStandardName=Contrat standard JPSUN
 StandardContractsTemplatebyJpsun=Modèle de contrat standard JPSUN.
+JpsunContractSiteList=Liste des sites
 JpsunContractProName=Contrat de maintenance JPSUN PRO
 JpsunContractProModelDescription=Contrat de maintenance JPSUN pour les professionnels.
 JpsunSoleilAquitainContractName=Contrat SOLEIL AQUITAIN

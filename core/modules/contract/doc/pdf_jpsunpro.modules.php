@@ -335,8 +335,10 @@ class pdf_jpsunpro extends ModelePDFContract
 		$this->addPage($pdf, $object, $outputlangs, 'Contrat de maintenance');
 		$this->renderCover($pdf, $object, $powerplants, $contactdata, $outputlangs);
 
-		$this->addPage($pdf, $object, $outputlangs, 'Conditions contractuelles');
+		$this->addPage($pdf, $object, $outputlangs, 'Prestation');
 		$this->renderPrestationScope($pdf, $object, $powerplants, $contactdata, $outputlangs);
+
+		$this->addPage($pdf, $object, $outputlangs, 'Conditions contractuelles');
 		$this->renderFixedSections($pdf, $object, $outputlangs);
 
 		$this->addPage($pdf, $object, $outputlangs, 'Signatures');
@@ -472,8 +474,7 @@ class pdf_jpsunpro extends ModelePDFContract
 			array('label' => $outputlangs->transnoentities('Ref'), 'value' => $object->ref),
 			array('label' => $outputlangs->transnoentities('Date'), 'value' => !empty($object->date_contrat) ? dol_print_date($object->date_contrat, 'day', false, $outputlangs, true) : ''),
 			array('label' => 'Nombre de centrales liées', 'value' => (string) count($powerplants)),
-			array('label' => 'Premier site', 'value' => $this->firstNonEmpty($powerplants[0]['site_name'], $powerplants[0]['ref'])),
-		), 88);
+		), 88, $powerplants);
 
 		$pdf->Ln(6);
 		$left = array(
@@ -523,7 +524,6 @@ class pdf_jpsunpro extends ModelePDFContract
 		$this->renderSectionTitle($pdf, $object, $outputlangs, 'Montant de la prestation');
 		$this->renderContractAmountTable($pdf, $object, $outputlangs);
 
-		$this->renderSectionTitle($pdf, $object, $outputlangs, 'Site et interlocuteurs');
 		$this->renderPowerPlantSiteTables($pdf, $object, $powerplants, $outputlangs);
 	}
 
@@ -538,10 +538,12 @@ class pdf_jpsunpro extends ModelePDFContract
 	 */
 	private function renderPowerPlantSiteTables(&$pdf, $object, $powerplants, $outputlangs)
 	{
+		$pageTitle = $outputlangs->transnoentitiesnoconv('JpsunContractSiteList');
+		$this->renderSectionTitle($pdf, $object, $outputlangs, 'Site et interlocuteurs', $pageTitle);
 		$index = 1;
 		foreach ($powerplants as $powerplant) {
 			$site = $this->firstNonEmpty($powerplant['site_name'], $powerplant['ref']);
-			$this->renderSubTitle($pdf, $object, $outputlangs, 'Site '.$index.' : '.$site);
+			$this->renderSubTitle($pdf, $object, $outputlangs, 'Site '.$index.' : '.$site, $pageTitle);
 
 			$technical = isset($powerplant['technical_contact']) && is_array($powerplant['technical_contact']) ? $powerplant['technical_contact'] : array();
 			$administrative = isset($powerplant['administrative_contact']) && is_array($powerplant['administrative_contact']) ? $powerplant['administrative_contact'] : array();
@@ -550,7 +552,7 @@ class pdf_jpsunpro extends ModelePDFContract
 				array('Représentant 1 - Contact technique client', $this->formatContactLine($technical)),
 				array('Représentant 2 - Contact administratif client', $this->formatContactLine($administrative)),
 			);
-			$this->renderKeyValueTable($pdf, $object, $outputlangs, $siteRows, array(66, $this->contentWidth() - 66));
+			$this->renderKeyValueTable($pdf, $object, $outputlangs, $siteRows, array(66, $this->contentWidth() - 66), $pageTitle);
 			$index++;
 		}
 	}
@@ -1070,11 +1072,12 @@ class pdf_jpsunpro extends ModelePDFContract
 	 * @param Contrat $object Contract object
 	 * @param Translate $outputlangs Output language
 	 * @param string $title Title
+	 * @param string $pageTitle Header when a page break is required
 	 * @return void
 	 */
-	private function renderSectionTitle(&$pdf, $object, $outputlangs, $title)
+	private function renderSectionTitle(&$pdf, $object, $outputlangs, $title, $pageTitle = '')
 	{
-		$this->ensureSpace($pdf, $object, $outputlangs, 14, $title);
+		$this->ensureSpace($pdf, $object, $outputlangs, 14, $pageTitle !== '' ? $pageTitle : $title);
 		$pdf->Ln(2);
 		$pdf->SetTextColor($this->primaryColor[0], $this->primaryColor[1], $this->primaryColor[2]);
 		$pdf->SetFont('', 'B', $this->defaultFontSize + 2);
@@ -1092,11 +1095,12 @@ class pdf_jpsunpro extends ModelePDFContract
 	 * @param Contrat $object Contract object
 	 * @param Translate $outputlangs Output language
 	 * @param string $title Title
+	 * @param string $pageTitle Header when a page break is required
 	 * @return void
 	 */
-	private function renderSubTitle(&$pdf, $object, $outputlangs, $title)
+	private function renderSubTitle(&$pdf, $object, $outputlangs, $title, $pageTitle = '')
 	{
-		$this->ensureSpace($pdf, $object, $outputlangs, 10, $title);
+		$this->ensureSpace($pdf, $object, $outputlangs, 10, $pageTitle !== '' ? $pageTitle : $title);
 		$pdf->SetTextColor($this->primaryColor[0], $this->primaryColor[1], $this->primaryColor[2]);
 		$pdf->SetFont('', 'B', $this->defaultFontSize);
 		$pdf->MultiCell($this->contentWidth(), 5, $outputlangs->convToOutputCharset($title), 0, 'L');
@@ -1160,9 +1164,10 @@ class pdf_jpsunpro extends ModelePDFContract
 	 * @param string $title Title
 	 * @param array<int,array{label:string,value:string}> $rows Rows
 	 * @param float $height Height
+	 * @param array<int,array<string,mixed>> $powerplants Linked power plants in contract order
 	 * @return void
 	 */
-	private function renderInfoCard(&$pdf, $outputlangs, $title, $rows, $height)
+	private function renderInfoCard(&$pdf, $outputlangs, $title, $rows, $height, $powerplants)
 	{
 		$x = $this->marge_gauche;
 		$y = $pdf->GetY();
@@ -1180,6 +1185,45 @@ class pdf_jpsunpro extends ModelePDFContract
 			$pdf->SetFont('', '', $this->defaultFontSize);
 			$pdf->MultiCell($w - 58, 5, $outputlangs->convToOutputCharset($row['value']), 0, 'L');
 			$pdf->SetX($x + 4);
+		}
+
+		$pdf->SetFont('', 'B', $this->defaultFontSize);
+		$pdf->Cell($w - 8, 6, $outputlangs->transnoentities('JpsunContractSiteList'), 0, 2, 'L');
+		$pdf->SetFont('', '', $this->defaultFontSize);
+		$top = $pdf->GetY();
+		$available = $y + $height - 4 - $top;
+		$sites = array();
+		foreach ($powerplants as $plant) {
+			$name = $this->firstNonEmpty($plant['site_name'], $plant['ref']);
+			$sites[] = $outputlangs->convToOutputCharset((count($sites) + 1).'. '.$name);
+		}
+
+		// Prefer two balanced columns. Use the full width for long names or larger lists.
+		$columns = array_chunk($sites, max(1, (int) ceil(count($sites) / 2)));
+		$width = ($w - 12) / 2;
+		foreach ($columns as $column) {
+			if ($this->getTextHeight($pdf, $width, implode("\n", $column)) > $available) {
+				$width = $w - 8;
+				$separator = $outputlangs->convToOutputCharset('   •   ');
+				$text = '';
+				$summary = '';
+				foreach ($sites as $index => $site) {
+					$text .= ($index ? $separator : '').$site;
+					if ($this->getTextHeight($pdf, $width, $text) > $available) {
+						break;
+					}
+					$candidate = $text.($index + 1 < count($sites) ? $outputlangs->convToOutputCharset(' …') : '');
+					if ($this->getTextHeight($pdf, $width, $candidate) <= $available) {
+						$summary = $candidate;
+					}
+				}
+				$columns = array(array($summary !== '' ? $summary : $outputlangs->convToOutputCharset('…')));
+				break;
+			}
+		}
+		foreach ($columns as $index => $column) {
+			$pdf->SetXY($x + 4 + $index * ($width + 4), $top);
+			$pdf->MultiCell($width, 5, implode("\n", $column), 0, 'L');
 		}
 		$pdf->SetY($y + $height);
 	}
@@ -1264,9 +1308,10 @@ class pdf_jpsunpro extends ModelePDFContract
 	 * @param Translate $outputlangs Output language
 	 * @param array<int,array{0:string,1:string}> $rows Rows
 	 * @param array{0:float,1:float} $widths Widths
+	 * @param string $pageTitle Header when a page break is required
 	 * @return void
 	 */
-	private function renderKeyValueTable(&$pdf, $object, $outputlangs, $rows, $widths)
+	private function renderKeyValueTable(&$pdf, $object, $outputlangs, $rows, $widths, $pageTitle = 'Tableau')
 	{
 		$index = 0;
 		foreach ($rows as $row) {
@@ -1276,7 +1321,7 @@ class pdf_jpsunpro extends ModelePDFContract
 				$value = '-';
 			}
 			$height = max(7, $this->getTextHeight($pdf, $widths[1] - 4, $value) + 3);
-			$this->ensureSpace($pdf, $object, $outputlangs, $height, 'Tableau');
+			$this->ensureSpace($pdf, $object, $outputlangs, $height, $pageTitle);
 			$fill = ($index % 2 === 0);
 			$this->renderTableCell($pdf, $widths[0], $height, $label, true, $fill, 'L');
 			$this->renderTableCell($pdf, $widths[1], $height, $value, false, $fill, 'L', true);
