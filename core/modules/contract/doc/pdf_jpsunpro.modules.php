@@ -38,6 +38,8 @@ require_once dirname(__DIR__, 4).'/lib/jpsun_pdf_signature.lib.php';
  */
 class pdf_jpsunpro extends ModelePDFContract
 {
+	private const SERVICES_TITLE = 'Prestations';
+
 	/**
 	 * @var DoliDB Database handler
 	 */
@@ -335,7 +337,7 @@ class pdf_jpsunpro extends ModelePDFContract
 		$this->addPage($pdf, $object, $outputlangs, 'Contrat de maintenance');
 		$this->renderCover($pdf, $object, $powerplants, $contactdata, $outputlangs);
 
-		$this->addPage($pdf, $object, $outputlangs, 'Prestation');
+		$this->addPage($pdf, $object, $outputlangs, self::SERVICES_TITLE);
 		$this->renderPrestationScope($pdf, $object, $powerplants, $contactdata, $outputlangs);
 
 		$this->addPage($pdf, $object, $outputlangs, 'Conditions contractuelles');
@@ -509,7 +511,7 @@ class pdf_jpsunpro extends ModelePDFContract
 	 */
 	private function renderPrestationScope(&$pdf, $object, $powerplants, $contactdata, $outputlangs)
 	{
-		$this->renderSectionTitle($pdf, $object, $outputlangs, 'Prestation');
+		$this->renderSectionTitle($pdf, $object, $outputlangs, self::SERVICES_TITLE);
 		$this->renderParagraph($pdf, $object, $outputlangs, 'Le présent contrat fixe les modalités de maintenance préventive et, le cas échéant, de maintenance curative assurées par le Prestataire pour le compte du Client.');
 
 		$scopeRows = array(
@@ -519,12 +521,21 @@ class pdf_jpsunpro extends ModelePDFContract
 			array('Administratif', 'Rédaction d’un rapport de maintenance à l’issue de la visite annuelle.'),
 			array('Maintenance curative', 'Intervention sur appel du Client selon les modalités et tarifs prévus au présent contrat.'),
 		);
-		$this->renderKeyValueTable($pdf, $object, $outputlangs, $scopeRows, array(50, $this->contentWidth() - 50));
+		$this->renderKeyValueTable($pdf, $object, $outputlangs, $scopeRows, array(50, $this->contentWidth() - 50), self::SERVICES_TITLE);
 
-		$this->renderSectionTitle($pdf, $object, $outputlangs, 'Montant de la prestation');
+		$this->renderSectionTitle($pdf, $object, $outputlangs, 'Montant de la prestation', self::SERVICES_TITLE);
 		$this->renderContractAmountTable($pdf, $object, $outputlangs);
 
-		$this->renderPowerPlantSiteTables($pdf, $object, $powerplants, $outputlangs);
+		$pageTitle = $outputlangs->transnoentitiesnoconv('JpsunContractSiteList');
+		// Try the actual layout once, without firing page header/footer hooks on a discarded page.
+		$pdf->startTransaction();
+		if ($this->renderPowerPlantSiteTables($pdf, $object, $powerplants, $outputlangs, $pageTitle, true)) {
+			$pdf->commitTransaction();
+		} else {
+			$pdf->rollbackTransaction(true);
+			$this->addPage($pdf, $object, $outputlangs, $pageTitle);
+			$this->renderPowerPlantSiteTables($pdf, $object, $powerplants, $outputlangs, $pageTitle, false);
+		}
 	}
 
 	/**
@@ -534,16 +545,21 @@ class pdf_jpsunpro extends ModelePDFContract
 	 * @param Contrat $object Contract object
 	 * @param array<int,array<string,mixed>> $powerplants Linked power plants
 	 * @param Translate $outputlangs Output language
-	 * @return void
+	 * @param string $pageTitle Site list page title
+	 * @param bool $singlePage Stop before the first page break
+	 * @return bool Whether all sites were rendered
 	 */
-	private function renderPowerPlantSiteTables(&$pdf, $object, $powerplants, $outputlangs)
+	private function renderPowerPlantSiteTables(&$pdf, $object, $powerplants, $outputlangs, $pageTitle, $singlePage)
 	{
-		$pageTitle = $outputlangs->transnoentitiesnoconv('JpsunContractSiteList');
-		$this->renderSectionTitle($pdf, $object, $outputlangs, 'Site et interlocuteurs', $pageTitle);
+		if (!$this->renderSectionTitle($pdf, $object, $outputlangs, 'Site et interlocuteurs', $pageTitle, $singlePage)) {
+			return false;
+		}
 		$index = 1;
 		foreach ($powerplants as $powerplant) {
 			$site = $this->firstNonEmpty($powerplant['site_name'], $powerplant['ref']);
-			$this->renderSubTitle($pdf, $object, $outputlangs, 'Site '.$index.' : '.$site, $pageTitle);
+			if (!$this->renderSubTitle($pdf, $object, $outputlangs, 'Site '.$index.' : '.$site, $pageTitle, $singlePage)) {
+				return false;
+			}
 
 			$technical = isset($powerplant['technical_contact']) && is_array($powerplant['technical_contact']) ? $powerplant['technical_contact'] : array();
 			$administrative = isset($powerplant['administrative_contact']) && is_array($powerplant['administrative_contact']) ? $powerplant['administrative_contact'] : array();
@@ -552,9 +568,12 @@ class pdf_jpsunpro extends ModelePDFContract
 				array('Représentant 1 - Contact technique client', $this->formatContactLine($technical)),
 				array('Représentant 2 - Contact administratif client', $this->formatContactLine($administrative)),
 			);
-			$this->renderKeyValueTable($pdf, $object, $outputlangs, $siteRows, array(66, $this->contentWidth() - 66), $pageTitle);
+			if (!$this->renderKeyValueTable($pdf, $object, $outputlangs, $siteRows, array(66, $this->contentWidth() - 66), $pageTitle, $singlePage)) {
+				return false;
+			}
 			$index++;
 		}
+		return true;
 	}
 
 	/**
@@ -649,7 +668,7 @@ class pdf_jpsunpro extends ModelePDFContract
 			array_splice($siteRows, 3, 0, array(array('Consignes d’accès', $accessinstructions)));
 		}
 		$this->renderSectionTitle($pdf, $object, $outputlangs, 'Informations site');
-		$this->renderKeyValueTable($pdf, $object, $outputlangs, $siteRows, array(58, $this->contentWidth() - 58));
+		$this->renderKeyValueTable($pdf, $object, $outputlangs, $siteRows, array(58, $this->contentWidth() - 58), 'Informations site');
 		$this->renderPowerPlantImage($pdf, $object, $powerplant, $outputlangs);
 
 		$this->renderSectionTitle($pdf, $object, $outputlangs, 'Matériel');
@@ -662,16 +681,16 @@ class pdf_jpsunpro extends ModelePDFContract
 		if ($this->getExtraOption($object, 'jpsun_access_code') !== '') {
 			$equipmentRows[] = array('Codes d’accès', $this->getExtraOption($object, 'jpsun_access_code'));
 		}
-		$this->renderKeyValueTable($pdf, $object, $outputlangs, $equipmentRows, array(68, $this->contentWidth() - 68));
+		$this->renderKeyValueTable($pdf, $object, $outputlangs, $equipmentRows, array(68, $this->contentWidth() - 68), 'Matériel');
 
 		if (!empty($powerplant['modules_rows'])) {
 			$this->renderSubTitle($pdf, $object, $outputlangs, 'Modules PV');
-			$this->renderSimpleTable($pdf, $object, $outputlangs, array('Modules PV', 'Puissance', 'Nombre'), $this->getModuleMaterialRows($powerplant['modules_rows']), array($this->contentWidth() - 66, 40, 26), array(2));
+			$this->renderSimpleTable($pdf, $object, $outputlangs, 'Modules PV', array('Modules PV', 'Puissance', 'Nombre'), $this->getModuleMaterialRows($powerplant['modules_rows']), array($this->contentWidth() - 66, 40, 26), array(2));
 		}
 
 		if (!empty($powerplant['inverters_rows'])) {
 			$this->renderSubTitle($pdf, $object, $outputlangs, 'Onduleurs');
-			$this->renderSimpleTable($pdf, $object, $outputlangs, array('Onduleurs', 'Puissance', 'Nombre'), $this->getInverterMaterialRows($powerplant['inverters_rows']), array($this->contentWidth() - 70, 44, 26), array(2));
+			$this->renderSimpleTable($pdf, $object, $outputlangs, 'Onduleurs', array('Onduleurs', 'Puissance', 'Nombre'), $this->getInverterMaterialRows($powerplant['inverters_rows']), array($this->contentWidth() - 70, 44, 26), array(2));
 		}
 
 		if (!empty($powerplant['components'])) {
@@ -685,7 +704,7 @@ class pdf_jpsunpro extends ModelePDFContract
 					$component['serial_number'],
 				);
 			}
-			$this->renderSimpleTable($pdf, $object, $outputlangs, array('Catégorie', 'Produit', 'Qté', 'N° série'), $componentRows, array(38, 88, 18, $this->contentWidth() - 144), array(2));
+			$this->renderSimpleTable($pdf, $object, $outputlangs, 'Composants liés à la centrale', array('Catégorie', 'Produit', 'Qté', 'N° série'), $componentRows, array(38, 88, 18, $this->contentWidth() - 144), array(2));
 		}
 	}
 
@@ -794,7 +813,7 @@ class pdf_jpsunpro extends ModelePDFContract
 			array('Forfait déplacement > 200 km aller-retour', 'Sur devis'),
 			array('Nettoyage panneaux', 'Sur devis'),
 		);
-		$this->renderSimpleTable($pdf, $object, $outputlangs, array('Tarifs', 'Prix'), $rows, array($this->contentWidth() - 48, 48));
+		$this->renderSimpleTable($pdf, $object, $outputlangs, 'Tarifs', array('Tarifs', 'Prix'), $rows, array($this->contentWidth() - 48, 48));
 	}
 
 	/**
@@ -1073,11 +1092,14 @@ class pdf_jpsunpro extends ModelePDFContract
 	 * @param Translate $outputlangs Output language
 	 * @param string $title Title
 	 * @param string $pageTitle Header when a page break is required
-	 * @return void
+	 * @param bool $singlePage Stop before the first page break
+	 * @return bool Whether rendering completed
 	 */
-	private function renderSectionTitle(&$pdf, $object, $outputlangs, $title, $pageTitle = '')
+	private function renderSectionTitle(&$pdf, $object, $outputlangs, $title, $pageTitle = '', $singlePage = false)
 	{
-		$this->ensureSpace($pdf, $object, $outputlangs, 14, $pageTitle !== '' ? $pageTitle : $title);
+		if (!$this->ensureSpace($pdf, $object, $outputlangs, 14, $pageTitle !== '' ? $pageTitle : $title, $singlePage)) {
+			return false;
+		}
 		$pdf->Ln(2);
 		$pdf->SetTextColor($this->primaryColor[0], $this->primaryColor[1], $this->primaryColor[2]);
 		$pdf->SetFont('', 'B', $this->defaultFontSize + 2);
@@ -1086,6 +1108,7 @@ class pdf_jpsunpro extends ModelePDFContract
 		$pdf->Line($this->marge_gauche, $pdf->GetY(), $this->page_largeur - $this->marge_droite, $pdf->GetY());
 		$pdf->Ln(3);
 		$pdf->SetTextColor(0, 0, 0);
+		return true;
 	}
 
 	/**
@@ -1096,15 +1119,19 @@ class pdf_jpsunpro extends ModelePDFContract
 	 * @param Translate $outputlangs Output language
 	 * @param string $title Title
 	 * @param string $pageTitle Header when a page break is required
-	 * @return void
+	 * @param bool $singlePage Stop before the first page break
+	 * @return bool Whether rendering completed
 	 */
-	private function renderSubTitle(&$pdf, $object, $outputlangs, $title, $pageTitle = '')
+	private function renderSubTitle(&$pdf, $object, $outputlangs, $title, $pageTitle = '', $singlePage = false)
 	{
-		$this->ensureSpace($pdf, $object, $outputlangs, 10, $pageTitle !== '' ? $pageTitle : $title);
+		if (!$this->ensureSpace($pdf, $object, $outputlangs, 10, $pageTitle !== '' ? $pageTitle : $title, $singlePage)) {
+			return false;
+		}
 		$pdf->SetTextColor($this->primaryColor[0], $this->primaryColor[1], $this->primaryColor[2]);
 		$pdf->SetFont('', 'B', $this->defaultFontSize);
 		$pdf->MultiCell($this->contentWidth(), 5, $outputlangs->convToOutputCharset($title), 0, 'L');
 		$pdf->SetTextColor(0, 0, 0);
+		return true;
 	}
 
 	/**
@@ -1309,9 +1336,10 @@ class pdf_jpsunpro extends ModelePDFContract
 	 * @param array<int,array{0:string,1:string}> $rows Rows
 	 * @param array{0:float,1:float} $widths Widths
 	 * @param string $pageTitle Header when a page break is required
-	 * @return void
+	 * @param bool $singlePage Stop before the first page break
+	 * @return bool Whether rendering completed
 	 */
-	private function renderKeyValueTable(&$pdf, $object, $outputlangs, $rows, $widths, $pageTitle = 'Tableau')
+	private function renderKeyValueTable(&$pdf, $object, $outputlangs, $rows, $widths, $pageTitle, $singlePage = false)
 	{
 		$index = 0;
 		foreach ($rows as $row) {
@@ -1321,13 +1349,16 @@ class pdf_jpsunpro extends ModelePDFContract
 				$value = '-';
 			}
 			$height = max(7, $this->getTextHeight($pdf, $widths[1] - 4, $value) + 3);
-			$this->ensureSpace($pdf, $object, $outputlangs, $height, $pageTitle);
+			if (!$this->ensureSpace($pdf, $object, $outputlangs, $height, $pageTitle, $singlePage)) {
+				return false;
+			}
 			$fill = ($index % 2 === 0);
 			$this->renderTableCell($pdf, $widths[0], $height, $label, true, $fill, 'L');
 			$this->renderTableCell($pdf, $widths[1], $height, $value, false, $fill, 'L', true);
 			$index++;
 		}
 		$pdf->Ln(2);
+		return true;
 	}
 
 	/**
@@ -1336,20 +1367,21 @@ class pdf_jpsunpro extends ModelePDFContract
 	 * @param TCPDF $pdf PDF instance
 	 * @param Contrat $object Contract object
 	 * @param Translate $outputlangs Output language
+	 * @param string $pageTitle Continuation page title
 	 * @param array<int,string> $headers Headers
 	 * @param array<int,array<int,string>> $rows Rows
 	 * @param array<int,float> $widths Column widths
 	 * @param int[]|null $rightAlignedColumns Columns to right-align
 	 * @return void
 	 */
-	private function renderSimpleTable(&$pdf, $object, $outputlangs, $headers, $rows, $widths, $rightAlignedColumns = null)
+	private function renderSimpleTable(&$pdf, $object, $outputlangs, $pageTitle, $headers, $rows, $widths, $rightAlignedColumns = null)
 	{
 		if ($rightAlignedColumns === null) {
 			$rightAlignedColumns = array(count($headers) - 1);
 		}
 		$rightAlignedColumns = array_flip($rightAlignedColumns);
 
-		$this->ensureSpace($pdf, $object, $outputlangs, 14, 'Tableau');
+		$this->ensureSpace($pdf, $object, $outputlangs, 14, $pageTitle);
 		$this->renderTableHeader($pdf, $outputlangs, $headers, $widths, array_keys($rightAlignedColumns));
 		foreach ($rows as $row) {
 			$height = 7;
@@ -1357,7 +1389,7 @@ class pdf_jpsunpro extends ModelePDFContract
 				$height = max($height, $this->getTextHeight($pdf, $widths[$index] - 4, $outputlangs->convToOutputCharset((string) $value)) + 3);
 			}
 			if ($pdf->GetY() + $height > $this->contentBottom) {
-				$this->addPage($pdf, $object, $outputlangs, 'Tableau');
+				$this->addPage($pdf, $object, $outputlangs, $pageTitle);
 				$this->renderTableHeader($pdf, $outputlangs, $headers, $widths, array_keys($rightAlignedColumns));
 			}
 			$last = count($row) - 1;
@@ -1433,7 +1465,7 @@ class pdf_jpsunpro extends ModelePDFContract
 		$widths = array($this->contentWidth() - 42, 42);
 		$rows = $this->getContractAmountRows($object, $outputlangs);
 
-		$this->ensureSpace($pdf, $object, $outputlangs, 14, 'Tableau');
+		$this->ensureSpace($pdf, $object, $outputlangs, 14, self::SERVICES_TITLE);
 		$this->renderTableHeader($pdf, $outputlangs, $headers, $widths, array(1));
 
 		foreach ($rows as $row) {
@@ -1441,7 +1473,7 @@ class pdf_jpsunpro extends ModelePDFContract
 			$height = $this->getContractAmountRowHeight($pdf, $row, $widths);
 
 			if ($pdf->GetY() + $height > $this->contentBottom) {
-				$this->addPage($pdf, $object, $outputlangs, 'Tableau');
+				$this->addPage($pdf, $object, $outputlangs, self::SERVICES_TITLE);
 				$this->renderTableHeader($pdf, $outputlangs, $headers, $widths, array(1));
 			}
 
@@ -1567,13 +1599,18 @@ class pdf_jpsunpro extends ModelePDFContract
 	 * @param Translate $outputlangs Output language
 	 * @param float $needed Needed height
 	 * @param string $title New page title
-	 * @return void
+	 * @param bool $singlePage Stop instead of adding a page during the site list trial
+	 * @return bool False when a page break is required but disallowed
 	 */
-	private function ensureSpace(&$pdf, $object, $outputlangs, $needed, $title)
+	private function ensureSpace(&$pdf, $object, $outputlangs, $needed, $title, $singlePage = false)
 	{
 		if ($pdf->GetY() + $needed > $this->contentBottom) {
+			if ($singlePage) {
+				return false;
+			}
 			$this->addPage($pdf, $object, $outputlangs, $title);
 		}
+		return true;
 	}
 
 	/**
