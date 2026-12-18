@@ -1,5 +1,12 @@
 # JPSUN - Notes de versions (ChangeLog)
 
+## 1.27.2 (18/12/2026)
+
+- Contrat JPSUN PRO : titre « Prestations » harmonisé ; les pages de continuation reprennent le titre de la section concernée, y compris les annexes techniques (#84).
+- La liste des sites et interlocuteurs reste sur la page des prestations si elle tient intégralement ; sinon, le rendu provisoire TCPDF est annulé et la liste reprend sur une nouvelle page (#84).
+- Les bordures des cellules standard et HTML utilisent un gris clair constant (#E0E0E0), y compris après un saut de page. Les titres bleus et fonds alternés sont conservés (#85).
+- Aucune migration spécifique à cette version.
+
 ## 1.27.1 (17/12/2026)
 
 - Contrat JPSUN PRO : la couverture liste les sites dans l’ordre du contrat, avec des points de suspension si la liste dépasse le cadre. Les pages de suite de la liste des sites portent l’en-tête « Liste des sites ». Les conditions contractuelles commencent sur une nouvelle page après le dernier site.
