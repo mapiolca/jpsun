@@ -39,6 +39,7 @@ require_once dirname(__DIR__, 4).'/lib/jpsun_pdf_signature.lib.php';
 class pdf_jpsunpro extends ModelePDFContract
 {
 	private const SERVICES_TITLE = 'Prestations';
+	private const TABLE_BORDER_COLOR = array(224, 224, 224);
 
 	/**
 	 * @var DoliDB Database handler
@@ -1436,6 +1437,7 @@ class pdf_jpsunpro extends ModelePDFContract
 	 */
 	private function renderTableCell(&$pdf, $w, $h, $text, $bold = false, $fill = false, $align = 'L', $ln = false, $darkHeader = false)
 	{
+		$pdf->SetDrawColor(...self::TABLE_BORDER_COLOR);
 		if ($darkHeader) {
 			$pdf->SetFillColor($this->primaryColor[0], $this->primaryColor[1], $this->primaryColor[2]);
 			$pdf->SetTextColor(255, 255, 255);
@@ -1532,7 +1534,7 @@ class pdf_jpsunpro extends ModelePDFContract
 	{
 		$pdf->SetFillColor(255, 255, 255);
 		$pdf->SetTextColor(0, 0, 0);
-		$pdf->SetDrawColor($this->primaryColor[0], $this->primaryColor[1], $this->primaryColor[2]);
+		$pdf->SetDrawColor(...self::TABLE_BORDER_COLOR);
 		$pdf->SetFont('', '', $this->defaultFontSize - 1);
 		$pdf->Rect($x, $y, $w, $h, 'D');
 
