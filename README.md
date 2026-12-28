@@ -133,3 +133,9 @@ L’image conserve sa hauteur et ses proportions : centrage, recadrage des côt�
 Puissance (`powerplantpv_peak_power`, kWc) et stockage (`powerplantpv_storage_capacity`, kWh) sont lus sans recalcul et affichés seulement si positifs. PowerPlantPV **1.6.0** fournit le texte `powerplantpv_consumption_type` (« Type de consommation », également sur commandes et factures) et le comptage des modules classés MODULE. Avec une ancienne version ou sans PowerPlantPV, les informations facultatives absentes sont omises, sans valeur inventée. Une erreur de lecture bloque la génération plutôt que produire une offre trompeuse.
 
 La pièce de référence était une image JPG, sans PDF original : la composition est reproduite mais l’identité exacte des polices ne peut être attestée. Voir `test/README-proposal-cover.md` pour les preuves et limites de validation. Aucun déploiement, fusion ou acceptation Dolistore n’est implicite.
+
+### Délégation des projets
+
+Dans chaque entité, LMDB Advanced Planning prend la main sur la signature des devis, les options de clôture et les actions de masse des tâches dès que sa version compatible est activée et ses hooks actualisés. Les réglages JPSUN sont conservés et reprennent effet si le planning est désactivé. Les actions de masse complémentaires sont limitées aux versions antérieures à Dolibarr 25. Le lien Gantt, les factures et les documents restent inchangés.
+
+Test isolé avec `php test/project_delegation.php`.

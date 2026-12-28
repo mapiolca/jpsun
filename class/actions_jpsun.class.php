@@ -33,6 +33,7 @@ require_once dirname(__DIR__) . '/lib/jpsun_pdf_signature.lib.php';
 require_once __DIR__.'/jpsuncustomerdepositcompatibility.class.php';
 require_once __DIR__.'/jpsundocumentmodeltranslations.class.php';
 require_once __DIR__.'/jpsunsituationprogress.class.php';
+require_once __DIR__.'/jpsunprojectdelegation.class.php';
 class ActionsJpsun extends jpsun\RetroCompatCommonHookActions
 {
     /**
@@ -771,7 +772,7 @@ class ActionsJpsun extends jpsun\RetroCompatCommonHookActions
 		if (!in_array('propalcard', $contexts, true)) {
 			return 0;
 		}
-		if (!isModEnabled('project') || !getDolGlobalInt('JPSUN_AUTOPROJECT_ON_PROPAL_SIGNED')) {
+		if (!isModEnabled('project') || JpsunProjectDelegation::active() || !getDolGlobalInt('JPSUN_AUTOPROJECT_ON_PROPAL_SIGNED')) {
 			return 0;
 		}
 		if (empty($object) || empty($object->id)) {
@@ -880,7 +881,7 @@ class ActionsJpsun extends jpsun\RetroCompatCommonHookActions
 		if (!in_array('propalcard', $contexts, true)) {
 			return 0;
 		}
-		if (!isModEnabled('project') || !getDolGlobalInt('JPSUN_AUTOPROJECT_ON_PROPAL_SIGNED')) {
+		if (!isModEnabled('project') || JpsunProjectDelegation::active() || !getDolGlobalInt('JPSUN_AUTOPROJECT_ON_PROPAL_SIGNED')) {
 			return 0;
 		}
 		if ($action !== 'jpsun_autoproject_guard') {
@@ -1330,7 +1331,7 @@ class ActionsJpsun extends jpsun\RetroCompatCommonHookActions
 		$error = 0;
 		$done = 0;
 		$contexts = explode(':', $parameters['context']);
-		$isCompatibleVersion = (defined('DOL_VERSION') && version_compare(DOL_VERSION, '25.0', '<'));
+		$isCompatibleVersion = (int) DOL_VERSION < 25 && !JpsunProjectDelegation::active();
 		$requestedAction = GETPOST('action', 'aZ09');
 		$massactionFromHook = (isset($parameters['massaction']) && $parameters['massaction'] !== '' ? $parameters['massaction'] : '');
 		$massactionFromRequest = GETPOST('massaction', 'aZ09');
@@ -1558,7 +1559,7 @@ class ActionsJpsun extends jpsun\RetroCompatCommonHookActions
 		global $db, $form, $langs, $user;
 
 		$contexts = explode(':', $parameters['context']);
-		$isCompatibleVersion = (defined('DOL_VERSION') && version_compare(DOL_VERSION, '25.0', '<'));
+		$isCompatibleVersion = (int) DOL_VERSION < 25 && !JpsunProjectDelegation::active();
 		$massaction = (!empty($parameters['massaction']) ? $parameters['massaction'] : GETPOST('massaction', 'aZ09'));
 		$toselect = GETPOST('toselect', 'array:int');
 		if (empty($toselect) && !empty($parameters['toselect']) && is_array($parameters['toselect'])) {
@@ -1756,7 +1757,7 @@ class ActionsJpsun extends jpsun\RetroCompatCommonHookActions
 
 		$error = 0;
 		$contexts = explode(':', $parameters['context']);
-		$isCompatibleVersion = (defined('DOL_VERSION') && version_compare(DOL_VERSION, '25.0', '<'));
+		$isCompatibleVersion = (int) DOL_VERSION < 25 && !JpsunProjectDelegation::active();
 		$canCloseTasks = $user->hasRight('projet', 'creer');
 		$langs->load('jpsun@jpsun');
 

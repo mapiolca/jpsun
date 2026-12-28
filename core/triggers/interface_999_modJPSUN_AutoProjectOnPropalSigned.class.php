@@ -23,6 +23,7 @@
 
 dol_include_once('/core/triggers/dolibarrtriggers.class.php');
 require_once dirname(__DIR__, 2).'/lib/jpsun_delivery.lib.php';
+require_once dirname(__DIR__, 2).'/class/jpsunprojectdelegation.class.php';
 
 /**
  *	\class		InterfaceAutoProjectOnPropalSigned
@@ -73,6 +74,10 @@ class InterfaceAutoProjectOnPropalSigned extends DolibarrTriggers
 			if ($invoiceId > 0) {
 				$this->updateInvoiceVatExtrafield($invoiceId, $user, $langs);
 			}
+		}
+
+		if (in_array($action, array('PROPAL_CLOSE_SIGNED', 'PROJECT_CLOSE'), true) && JpsunProjectDelegation::active()) {
+			return 0;
 		}
 
 		if ($action === 'PROJECT_CLOSE' && !empty($object->element) && $object->element === 'project' && getDolGlobalInt('JPSUN_PROJECT_CLOSE_SET_TASK_END_DATE')) {
