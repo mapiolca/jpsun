@@ -136,6 +136,6 @@ La pièce de référence était une image JPG, sans PDF original : la compositio
 
 ### Délégation des projets
 
-Dans chaque entité, LMDB Advanced Planning prend la main sur la signature des devis, les options de clôture et les actions de masse des tâches dès que sa version compatible est activée et ses hooks actualisés. Les réglages JPSUN sont conservés et reprennent effet si le planning est désactivé. Les actions de masse complémentaires sont limitées aux versions antérieures à Dolibarr 25. Le lien Gantt, les factures et les documents restent inchangés.
+Dans chaque entité, LMDB Advanced Planning prend la main sur la signature des devis, les options de clôture et les actions de masse des tâches dès que sa version compatible est activée et ses hooks actualisés. Les réglages JPSUN sont conservés et reprennent effet si le planning est désactivé. Les actions de masse complémentaires sont limitées aux versions antérieures à Dolibarr 25. JPSUN ne crée plus le raccourci Planning. Réactiver JPSUN dans chaque entité pour actualiser les menus persistés. Le menu Planning est fourni par LMDB Advanced Planning. Les factures et les documents restent inchangés.
 
 Test isolé avec `php test/project_delegation.php`.
