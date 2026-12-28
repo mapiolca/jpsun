@@ -585,3 +585,5 @@ DocModelJPSUNwithpricesDescription=JPSUN supplier price request showing supplier
 JpsunSituationWeightedProgress=Situation invoice and overall market progress
 JpsunSituationWeightedProgressHelp=Invoice progress weighted by full line amounts excluding tax after discounts: cumulative in legacy mode, specific to the invoice in progressive mode. Totals compare the sum invoiced excluding tax with the full discounted market of the last included situation. Credit notes reduce that sum without replacing the market base. A dash means the net base is zero or unavailable.
 JpsunSituationWeightedProgressRequirement=Requires Dolibarr 20 to 25, Invoices and JavaScript. The native invoice column, when present, is preserved; only empty totals are completed. Unexpected structures remain unchanged. Read only, with native card permissions and scope.
+
+JpsunProjectDelegation=Configure projects in LMDB Advanced Planning

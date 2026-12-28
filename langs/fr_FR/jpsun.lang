@@ -591,3 +591,5 @@ DocModelJPSUNwithpricesDescription=Demande de prix fournisseur JPSUN affichant l
 JpsunSituationWeightedProgress=Avancement des factures de situation et global du marché
 JpsunSituationWeightedProgressHelp=Avancement des factures pondéré par les montants HT complets après remise : cumulé en mode historique, propre à la facture en mode progressif. Les totaux rapportent la somme des montants HT facturés au marché complet de la dernière situation incluse, après remise. Les avoirs réduisent cette somme sans remplacer la base du marché. Un tiret indique une base nette nulle ou indisponible.
 JpsunSituationWeightedProgressRequirement=Dolibarr 20 à 25, Factures et JavaScript requis. La colonne native des factures, si présente, est conservée ; seuls les totaux vides sont complétés. Une structure inattendue reste intacte. Lecture seule, selon les droits et le périmètre de la fiche native.
+
+JpsunProjectDelegation=Configurer les projets dans LMDB Advanced Planning
